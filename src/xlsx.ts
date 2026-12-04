@@ -1,0 +1,112 @@
+// .xlsx read/write through the vendored ExcelJS (MIT). Styles, number formats, merges, formulas and sizes round trip.
+import { Book, SheetMeta, Style, newMeta, DEF_COL, DEF_ROW } from "./model.js";
+declare const ExcelJS: any;
+declare const HyperFormula: any;
+
+const THEME = ["FFFFFF", "000000", "E7E6E6", "44546A", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"];
+function tint(hex: string, t: number): string {
+  const ch = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return "#" + ch.map((v) => { const n = t < 0 ? v * (1 + t) : v + (255 - v) * t; return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0"); }).join("").toUpperCase();
+}
+function color(c: any): string | undefined {
+  if (!c) return undefined;
+  if (c.argb && c.argb.length === 8) { return "#" + c.argb.slice(2).toUpperCase(); }
+  if (typeof c.theme === "number" && THEME[c.theme]) return tint(THEME[c.theme], c.tint || 0);
+  return undefined;
+}
+const argb = (hex: string) => ({ argb: "FF" + hex.replace("#", "").toUpperCase() });
+
+const looksParsable = (s: string) => /^[\s=+\-.$€£₱%\d]/.test(s) || /^(true|false)$/i.test(s.trim()) || /\d.*[/:-].*\d/.test(s);
+
+export async function importInto(book: Book, buf: ArrayBuffer, fileName: string) {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf);
+  const data: Record<string, any[][]> = {}; const metas: SheetMeta[] = []; const names: string[] = [];
+  wb.eachSheet((ws: any) => {
+    if (ws.state && ws.state !== "visible") return;
+    let name = String(ws.name).slice(0, 31); while (names.includes(name)) name += "_"; names.push(name);
+    const m = newMeta(-1, name); const rows: any[][] = [];
+    ws.eachRow({ includeEmpty: false }, (row: any, rn: number) => {
+      if (row.hidden) m.hidden.add(rn - 1);
+      if (row.height && Math.abs(row.height / 0.75 - DEF_ROW) > 1.5) m.rowH[rn - 1] = Math.round(row.height / 0.75);
+      row.eachCell({ includeEmpty: true }, (cell: any, cn: number) => {
+        const r = rn - 1, c = cn - 1; let v = cell.value; let out: any = null;
+        if (v !== null && v !== undefined) {
+          if (v instanceof Date) out = v.getTime() / 86400000 + 25569;
+          else if (typeof v === "object") {
+            if ("formula" in v || "sharedFormula" in v) {
+              const f = cell.formula; const res = v.result;
+              if (f) out = "=" + f; else out = res instanceof Date ? res.getTime() / 86400000 + 25569 : res ?? null;
+            } else if (v.richText) out = v.richText.map((t: any) => t.text).join("");
+            else if (v.text !== undefined) out = typeof v.text === "object" && v.text.richText ? v.text.richText.map((t: any) => t.text).join("") : String(v.text);
+            else if (v.error) out = String(v.error);
+          } else out = v;
+          if (typeof out === "string" && !out.startsWith("=") || (typeof v === "object" && v && "formula" in v === false && typeof out === "string" && out.startsWith("="))) {
+            if (typeof out === "string" && looksParsable(out)) out = "'" + out;
+          }
+        }
+        if (out !== null) { (rows[r] ??= [])[c] = out; }
+        // style
+        const st: Style = {};
+        const f = cell.font; if (f) {
+          if (f.bold) st.b = true; if (f.italic) st.i = true; if (f.underline) st.u = true; if (f.strike) st.s = true;
+          const col = color(f.color); if (col && col !== "#000000") st.color = col;
+          if (f.size && f.size !== 11) st.size = f.size; if (f.name && !/^(calibri|aptos|inter)/i.test(f.name)) st.font = f.name;
+        }
+        const fl = cell.fill; if (fl && fl.type === "pattern" && fl.pattern === "solid") { const col = color(fl.fgColor); if (col && col !== "#FFFFFF") st.fill = col; }
+        const al = cell.alignment; if (al) {
+          if (al.horizontal === "left" || al.horizontal === "center" || al.horizontal === "right") st.h = al.horizontal;
+          if (al.vertical === "top" || al.vertical === "bottom") st.v = al.vertical; else if (al.vertical === "middle" || al.vertical === "center") st.v = "middle";
+          if (al.wrapText) st.wrap = true;
+        }
+        const bd = cell.border; if (bd) { if (bd.top?.style) st.bt = true; if (bd.bottom?.style) st.bb = true; if (bd.left?.style) st.bl = true; if (bd.right?.style) st.br = true; }
+        const nf = cell.numFmt; if (nf && nf !== "General") st.fmt = nf;
+        if (Object.keys(st).length) m.styles.set(r + "," + c, st);
+      });
+    });
+    const cols = ws.columnCount || 0;
+    for (let c = 1; c <= cols; c++) { const col = ws.getColumn(c); if (col.hidden) m.colW[c - 1] = 0.01 * 0 + 2; else if (col.width && Math.abs(col.width * 7 + 5 - DEF_COL) > 2) m.colW[c - 1] = Math.round(col.width * 7 + 5); }
+    for (const mg of ws.model.merges || []) {
+      const [a, b] = String(mg).split(":"); const pa = /([A-Z]+)(\d+)/.exec(a), pb = /([A-Z]+)(\d+)/.exec(b || a);
+      if (pa && pb) { const ci = (s: string) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1; m.merges.push({ r1: +pa[2] - 1, c1: ci(pa[1]), r2: +pb[2] - 1, c2: ci(pb[1]) }); }
+    }
+    const v0 = (ws.views && ws.views[0]) || {}; if (v0.state === "frozen") { m.freezeC = v0.xSplit || 0; m.freezeR = v0.ySplit || 0; }
+    for (let r = 0; r < rows.length; r++) if (rows[r]) for (let c = 0; c < rows[r].length; c++) if (rows[r][c] === undefined) rows[r][c] = null;
+    for (let r = 0; r < rows.length; r++) rows[r] = rows[r] ?? [];
+    data[name] = rows; metas.push(m);
+  });
+  if (!metas.length) { data["Sheet1"] = []; metas.push(newMeta(-1, "Sheet1")); }
+  book.hf = HyperFormula.buildFromSheets(data, { licenseKey: "gpl-v3", dateFormats: ["MM/DD/YYYY", "MM/DD/YY", "YYYY-MM-DD", "D MMM YYYY"], timeFormats: ["hh:mm", "hh:mm:ss.sss"] });
+  metas.forEach((m) => (m.id = book.hf.getSheetId(m.name)));
+  book.sheets = metas; book.active = 0; book.name = fileName;
+}
+
+export async function exportXlsx(book: Book): Promise<Uint8Array> {
+  const wb = new ExcelJS.Workbook(); wb.creator = "Æramyd Numera"; wb.created = new Date();
+  for (const sh of book.sheets) {
+    const ws = wb.addWorksheet(sh.name, { views: sh.freezeR || sh.freezeC ? [{ state: "frozen", xSplit: sh.freezeC, ySplit: sh.freezeR }] : [] });
+    const u = book.used(sh);
+    for (let r = 0; r < u.rows; r++) for (let c = 0; c < u.cols; c++) {
+      const k = r + "," + c, st = sh.styles.get(k), a = { sheet: sh.id, row: r, col: c };
+      const cell = ws.getCell(r + 1, c + 1);
+      const f = book.hf.getCellFormula(a), v = book.hf.getCellValue(a);
+      const isErr = v && typeof v === "object";
+      if (f) cell.value = { formula: f.slice(1), result: isErr ? { error: String(v.value) } : v ?? undefined };
+      else if (v !== null && v !== undefined) cell.value = isErr ? { error: String(v.value) } : v;
+      if (st) {
+        const font: any = { name: st.font ?? "Calibri", size: st.size ?? 11 };
+        if (st.b) font.bold = true; if (st.i) font.italic = true; if (st.u) font.underline = true; if (st.s) font.strike = true; if (st.color) font.color = argb(st.color);
+        cell.font = font;
+        if (st.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: argb(st.fill) };
+        if (st.h || st.v || st.wrap) cell.alignment = { horizontal: st.h, vertical: st.v, wrapText: st.wrap || undefined };
+        if (st.bt || st.bb || st.bl || st.br) { const t = { style: "thin", color: { argb: "FF1E2438" } }; cell.border = { top: st.bt ? t : undefined, bottom: st.bb ? t : undefined, left: st.bl ? t : undefined, right: st.br ? t : undefined }; }
+        if (st.fmt && st.fmt !== "General") cell.numFmt = st.fmt;
+      }
+    }
+    for (const [c, w] of Object.entries(sh.colW)) ws.getColumn(+c + 1).width = Math.max(0.5, (w - 5) / 7);
+    for (const [r, h] of Object.entries(sh.rowH)) ws.getRow(+r + 1).height = h * 0.75;
+    for (const r of sh.hidden) ws.getRow(r + 1).hidden = true;
+    for (const m of sh.merges) ws.mergeCells(m.r1 + 1, m.c1 + 1, m.r2 + 1, m.c2 + 1);
+  }
+  return new Uint8Array(await wb.xlsx.writeBuffer());
+}

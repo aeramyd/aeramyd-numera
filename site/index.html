@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Æramyd Numera</title>
+<meta name="description" content="A free spreadsheet that opens and saves .xlsx. Works offline. No accounts, no ads. An app by Æramyd.">
+<meta name="theme-color" content="#FFFFFF">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Æramyd Numera">
+<meta property="og:title" content="Æramyd Numera">
+<meta property="og:description" content="A free spreadsheet that opens and saves .xlsx. Works offline.">
+<meta property="og:image" content="icons/og.png">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+<script src="vendor/hyperformula.min.js" defer></script>
+<script src="vendor/exceljs.min.js" defer></script>
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div id="app" data-version="1.1.1">
+  <div id="banner" class="banner" hidden>
+    <span>Install Æramyd Numera on your Home Screen. It works offline.</span>
+    <button id="banner-install" class="btn primary small">Install</button>
+    <button id="banner-dismiss" class="btn ghost small">Not now</button>
+  </div>
+  <header class="top">
+    <img class="logo" src="icons/aeramyd-numera-mark-for-light-backgrounds.svg" alt="" width="34" height="34" id="logo">
+    <span class="brand">Æramyd Numera</span>
+    <span class="sep"></span>
+    <input id="docname" class="docname" value="Untitled.xlsx" aria-label="File name" spellcheck="false" autocomplete="off">
+    <span id="savestate" class="savestate" aria-live="polite">Saved on this device</span>
+    <span class="grow"></span>
+    <a id="coffee" class="coffee" href="https://paypal.me/aeramyd" target="_blank" rel="noopener" aria-label="Buy me a coffee" title="is this tool useful for you? grab me a coffee :)"></a>
+  </header>
+  <nav id="menubar" class="menubar" aria-label="Menu"></nav>
+  <div id="toolbar" class="toolbar" role="toolbar" aria-label="Formatting"></div>
+  <div class="fbar">
+    <input id="namebox" class="namebox" value="A1" aria-label="Cell address" spellcheck="false" autocomplete="off">
+    <button id="fx" class="tb" aria-label="Insert function" title="Insert function"><i class="fxi">fx</i></button>
+    <button id="autosum" class="tb" aria-label="Sum" title="AutoSum"></button>
+    <input id="formula" class="formula" aria-label="Formula bar" spellcheck="false" autocomplete="off" autocapitalize="off">
+  </div>
+  <div class="main">
+    <div id="grid" class="gridhost"></div>
+    <aside id="side" class="side" aria-label="Properties"></aside>
+    <div id="rail" class="rail"></div>
+  </div>
+  <footer class="bottom">
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <button id="addsheet" class="tb" aria-label="Add sheet"></button>
+    <span class="grow"></span>
+    <span id="stats" class="stats"></span>
+    <span class="zoom"><button id="zout" class="tb" aria-label="Zoom out">&minus;</button><input id="zoom" type="range" min="50" max="200" step="10" value="100" aria-label="Zoom"><button id="zin" class="tb" aria-label="Zoom in">+</button><span id="zlabel">100%</span></span>
+  </footer>
+  <div id="menu-layer"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</div>
+<noscript>Æramyd Numera needs JavaScript.</noscript>
+</body>
+</html>

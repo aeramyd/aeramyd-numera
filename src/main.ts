@@ -1,0 +1,604 @@
+// Æramyd Numera: app shell. Wires the grid, menus, toolbar, Properties panel, files and autosave.
+import { APP_VERSION, DONATE_URL, GITHUB_URL, ABOUT_TAGLINE } from "./config.js";
+import { Book, Rng, Style, addrName, rngName, parseRange, norm, region, insertRows, deleteRows, insertCols, deleteCols, sortRange, hasHeader, DEF_COL, DEF_ROW } from "./model.js";
+import { Grid, colLetter } from "./grid.js";
+import { FORMAT_PRESETS, formatValue } from "./numfmt.js";
+import { ICON } from "./icons.js";
+import { h, openMenu, closeMenus, dialog, askText, confirmDlg, toast, MenuItem } from "./ui.js";
+import { importInto, exportXlsx } from "./xlsx.js";
+import { kvGet, kvSet, pickOpen, saveBytes, XLSX_MIME, parseCSV, toCSV, canSaveInPlace } from "./store.js";
+import { CATEGORIES, FUNCTIONS } from "./functions.js";
+declare const HyperFormula: any;
+(window as any).__icon = ICON;
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const book = new Book();
+let fileHandle: any = null;
+let dirty = false, lastSavedFile = true;
+const undoStack: string[] = [], redoStack: string[] = [];
+const sheetSel = new Map<number, { ar: number; ac: number; fr: number; fc: number }>();
+let clip: { sheet: number; g: Rng; cut: boolean; tsv: string; styles: Map<string, Style> } | null = null;
+let editingNow = false;
+
+// ---------------------------------------------------------------- grid
+const grid = new Grid($("grid"), book, {
+  select: () => refreshUI(),
+  commit: (r, c, text) => mutate(() => book.setRaw(book.sh, r, c, text)),
+  key: (e) => shortcut(e),
+  clear: () => clearContents(),
+  fill: (src, dst) => fillRange(src, dst),
+  resized: () => { markDirty(); },
+  editing: (on) => { editingNow = on; if (!on) refreshUI(); },
+  editInput: (t) => { if (document.activeElement !== formulaEl) formulaEl.value = t; },
+  dblHeader: (kind, i) => mutate(() => { if (kind === "col") { book.sh.colW[i] = grid.fitCol(i); } else { book.sh.rowH[i] = grid.fitRow(i); } }, true),
+});
+const formulaEl = $<HTMLInputElement>("formula"), nameEl = $<HTMLInputElement>("namebox");
+
+// ---------------------------------------------------------------- state: undo, dirty, autosave
+function mutate(fn: () => void, relayout = false) {
+  undoStack.push(book.snapshot()); if (undoStack.length > 60) undoStack.shift(); redoStack.length = 0;
+  fn(); markDirty(); if (relayout) grid.relayout(); else grid.draw(); refreshUI();
+}
+function markDirty() { dirty = true; lastSavedFile = false; $("savestate").textContent = "Saving"; scheduleAutosave(); }
+let asT = 0;
+function scheduleAutosave() { clearTimeout(asT); asT = window.setTimeout(autosave, 700); }
+async function autosave() {
+  const ok = await kvSet("current", { snapshot: book.snapshot(), at: Date.now(), hasHandle: !!fileHandle });
+  if (fileHandle) await kvSet("handle", fileHandle);
+  $("savestate").textContent = ok ? (lastSavedFile ? savedLabel : "Saved on this device") : "Autosave unavailable";
+  if (ok) dirty = false;
+}
+let savedLabel = "Saved on this device";
+function undo() { const s = undoStack.pop(); if (!s) return; redoStack.push(book.snapshot()); applySnap(s); }
+function redo() { const s = redoStack.pop(); if (!s) return; undoStack.push(book.snapshot()); applySnap(s); }
+function applySnap(s: string) { book.restore(s); markDirty(); afterSheetChange(); }
+function afterSheetChange() { grid.relayout(); const sel = sheetSel.get(book.sh.id); if (sel) { grid.ar = sel.ar; grid.ac = sel.ac; grid.fr = sel.fr; grid.fc = sel.fc; } else { grid.ar = grid.ac = grid.fr = grid.fc = 0; } grid.scroller.scrollTo(0, 0); buildTabs(); refreshUI(); }
+
+// ---------------------------------------------------------------- selection helpers
+const sel = () => grid.sel;
+const eachCell = (g: Rng, fn: (r: number, c: number) => void, cap = 200000) => { let n = 0; for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { if (++n > cap) return; fn(r, c); } };
+function applyStyle(p: Partial<Style>, toggle?: keyof Style) {
+  const g = sel(); let patch = p;
+  if (toggle) { const cur = !!book.style(book.sh, grid.ar, grid.ac)?.[toggle]; patch = { [toggle]: cur ? undefined : true } as any; }
+  mutate(() => book.patch(book.sh, g, patch));
+  if ("wrap" in p || toggle === "wrap") mutate(() => { for (let r = g.r1; r <= Math.min(g.r2, g.r1 + 500); r++) { const hgt = grid.fitRow(r); if (hgt > DEF_ROW || book.sh.rowH[r]) book.sh.rowH[r] = hgt; } }, true);
+}
+function clearContents() { const g = sel(); mutate(() => { eachCell(g, (r, c) => { if (!book.mergeAt(book.sh, r, c) || (book.mergeAt(book.sh, r, c)!.r1 === r && book.mergeAt(book.sh, r, c)!.c1 === c)) book.hf.setCellContents({ sheet: book.sh.id, row: r, col: c }, null); }); }); }
+function ensureRegion(): Rng { const g = sel(); if (g.r1 === g.r2 && g.c1 === g.c2) return region(book, book.sh, g.r1, g.c1); return g; }
+
+// ---------------------------------------------------------------- clipboard
+function rangeTSV(g: Rng): string {
+  const rows: string[] = [];
+  for (let r = g.r1; r <= g.r2; r++) { const cells: string[] = []; for (let c = g.c1; c <= g.c2; c++) cells.push(book.cell(book.sh, r, c).text.replace(/[\t\n\r]/g, " ")); rows.push(cells.join("\t")); }
+  return rows.join("\n");
+}
+function doCopy(cut: boolean, e?: ClipboardEvent) {
+  const g = sel(); const tsv = rangeTSV(g);
+  const styles = new Map<string, Style>(); eachCell(g, (r, c) => { const s = book.style(book.sh, r, c); if (s) styles.set(r - g.r1 + "," + (c - g.c1), { ...s }); });
+  const A = { sheet: book.sh.id, row: g.r1, col: g.c1 }, B = { sheet: book.sh.id, row: g.r2, col: g.c2 };
+  try { cut ? book.hf.cut({ start: A, end: B }) : book.hf.copy({ start: A, end: B }); } catch {}
+  clip = { sheet: book.sh.id, g, cut, tsv, styles }; grid.ants = { sheet: book.sh.id, g }; grid.draw();
+  if (e?.clipboardData) { e.clipboardData.setData("text/plain", tsv); e.preventDefault(); } else navigator.clipboard?.writeText(tsv).catch(() => {});
+}
+function internalPaste(valuesOnly = false) {
+  if (!clip) return false; const c = clip; const dst = { r: grid.sel.r1, c: grid.sel.c1 };
+  const src = c.g;
+  mutate(() => {
+    if (valuesOnly) {
+      for (let r = 0; r <= src.r2 - src.r1; r++) for (let k = 0; k <= src.c2 - src.c1; k++) { const v = book.hf.getCellValue({ sheet: c.sheet, row: src.r1 + r, col: src.c1 + k }); book.hf.setCellContents({ sheet: book.sh.id, row: dst.r + r, col: dst.c + k }, typeof v === "object" && v ? null : v ?? null); }
+    } else {
+      try { book.hf.paste({ sheet: book.sh.id, row: dst.r, col: dst.c }); } catch { return; }
+      for (let r = 0; r <= src.r2 - src.r1; r++) for (let k = 0; k <= src.c2 - src.c1; k++) {
+        const key = dst.r + r + "," + (dst.c + k), s = c.styles.get(r + "," + k); if (s) book.sh.styles.set(key, { ...s }); else book.sh.styles.delete(key);
+      }
+      if (c.cut) { const srcSh = book.sheets.find((s) => s.id === c.sheet); if (srcSh) eachCell(src, (r, k) => { if (!(srcSh === book.sh && r >= dst.r && r < dst.r + (src.r2 - src.r1 + 1) && k >= dst.c && k < dst.c + (src.c2 - src.c1 + 1))) srcSh.styles.delete(r + "," + k); }); clip = null; grid.ants = null; }
+    }
+  });
+  grid.selectRange({ r1: dst.r, c1: dst.c, r2: dst.r + (src.r2 - src.r1), c2: dst.c + (src.c2 - src.c1) });
+  return true;
+}
+function externalPaste(text: string) {
+  const rows = /\t/.test(text) || !/,/.test(text.split("\n")[0]) ? text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").map((l) => l.split("\t")) : parseCSV(text);
+  const r0 = grid.sel.r1, c0 = grid.sel.c1;
+  mutate(() => rows.forEach((row, i) => row.forEach((v, j) => book.setRaw(book.sh, r0 + i, c0 + j, v))));
+  grid.selectRange({ r1: r0, c1: c0, r2: r0 + rows.length - 1, c2: c0 + Math.max(...rows.map((r) => r.length)) - 1 });
+}
+function doPaste(text: string | null, valuesOnly = false) {
+  if (text !== null && clip && text.replace(/\r/g, "") === clip.tsv) { internalPaste(valuesOnly); return; }
+  if (text === null && clip) { internalPaste(valuesOnly); return; }
+  if (text) externalPaste(text);
+}
+document.addEventListener("copy", (e) => { if (isGridTarget(e)) doCopy(false, e); });
+document.addEventListener("cut", (e) => { if (isGridTarget(e)) doCopy(true, e); });
+document.addEventListener("paste", (e) => { if (isGridTarget(e)) { e.preventDefault(); doPaste(e.clipboardData?.getData("text/plain") ?? ""); } });
+function isGridTarget(e: Event) { const t = e.target as HTMLElement; return !editingNow && !(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) && !document.querySelector(".scrim"); }
+async function menuPaste(valuesOnly = false) {
+  try { const t = await navigator.clipboard.readText(); doPaste(t, valuesOnly); } catch { if (clip) internalPaste(valuesOnly); else toast("Use Ctrl+V or Cmd+V to paste."); }
+}
+
+// ---------------------------------------------------------------- fill
+function fillRange(src: Rng, dst: Rng) {
+  const down = dst.r2 > src.r2, right = dst.c2 > src.c2; if (!down && !right) return;
+  mutate(() => {
+    const sh = book.sh, id = sh.id;
+    const target = down ? { r1: src.r2 + 1, r2: dst.r2, c1: src.c1, c2: src.c2 } : { r1: src.r1, r2: src.r2, c1: src.c2 + 1, c2: dst.c2 };
+    const len = down ? src.r2 - src.r1 + 1 : src.c2 - src.c1 + 1;
+    const lines = down ? src.c2 - src.c1 + 1 : src.r2 - src.r1 + 1;
+    for (let ln = 0; ln < lines; ln++) {
+      const cellAt = (i: number) => (down ? { r: src.r1 + i, c: src.c1 + ln } : { r: src.r1 + ln, c: src.c1 + i });
+      const nums: number[] = []; let allNum = len >= 2;
+      for (let i = 0; i < len; i++) { const p = cellAt(i); const v = book.value(id, p.r, p.c); if (typeof v === "number" && !book.isFormula(id, p.r, p.c)) nums.push(v); else allNum = false; }
+      const total = down ? target.r2 - target.r1 + 1 : target.c2 - target.c1 + 1;
+      for (let k = 0; k < total; k++) {
+        const to = down ? { r: target.r1 + k, c: src.c1 + ln } : { r: src.r1 + ln, c: target.c1 + k }; const from = cellAt(k % len);
+        if (allNum) { const step = (nums[nums.length - 1] - nums[0]) / (nums.length - 1); book.hf.setCellContents({ sheet: id, row: to.r, col: to.c }, nums[nums.length - 1] + step * (k + 1)); }
+        else if (len === 1 && typeof book.value(id, from.r, from.c) === "string") {
+          const s = String(book.value(id, from.r, from.c)); const m = /^(.*?)(\d+)$/.exec(s);
+          if (m && !book.isFormula(id, from.r, from.c)) book.hf.setCellContents({ sheet: id, row: to.r, col: to.c }, m[1] + (parseInt(m[2], 10) + k + 1)); else copyCell(from, to);
+        } else copyCell(from, to);
+        const st = book.style(sh, from.r, from.c); const key = to.r + "," + to.c; if (st) sh.styles.set(key, { ...st }); else sh.styles.delete(key);
+      }
+    }
+  });
+}
+function copyCell(from: { r: number; c: number }, to: { r: number; c: number }) {
+  const id = book.sh.id;
+  try { book.hf.copy({ start: { sheet: id, row: from.r, col: from.c }, end: { sheet: id, row: from.r, col: from.c } }); book.hf.paste({ sheet: id, row: to.r, col: to.c }); }
+  catch { book.hf.setCellContents({ sheet: id, row: to.r, col: to.c }, book.hf.getCellSerialized({ sheet: id, row: from.r, col: from.c })); }
+}
+function fillDir(dir: "down" | "right") {
+  const g = sel(); if (dir === "down" && g.r1 === g.r2) return; if (dir === "right" && g.c1 === g.c2) return;
+  fillRange(dir === "down" ? { ...g, r2: g.r1 } : { ...g, c2: g.c1 }, g);
+}
+
+// ---------------------------------------------------------------- shortcuts
+function shortcut(e: KeyboardEvent): boolean {
+  const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+  if (!mod) return false;
+  switch (k) {
+    case "z": e.shiftKey ? redo() : undo(); return true;
+    case "y": redo(); return true;
+    case "b": applyStyle({}, "b"); return true;
+    case "i": applyStyle({}, "i"); return true;
+    case "u": applyStyle({}, "u"); return true;
+    case "s": saveFile(false); return true;
+    case "o": openFile(); return true;
+    case "d": fillDir("down"); return true;
+    case "r": fillDir("right"); return true;
+    case "f": findDialog(); return true;
+    case "g": gotoDialog(); return true;
+    case "x": case "c": case "v": return false; // native clipboard events
+  }
+  return false;
+}
+document.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(e.shiftKey); }
+  if (e.key === "F4" || (mod && e.key === "/")) e.preventDefault();
+});
+
+// ---------------------------------------------------------------- files
+function baseName() { return book.name.replace(/\.(xlsx|csv)$/i, ""); }
+async function exportBytes(): Promise<Uint8Array> { return exportXlsx(book); }
+async function saveFile(asCopy: boolean) {
+  if (grid.editing) grid.endEdit(true, 0, 0);
+  try {
+    const bytes = await exportBytes(); const name = baseName() + ".xlsx"; book.name = name; ($("docname") as HTMLInputElement).value = name;
+    const res = await saveBytes(bytes, name, XLSX_MIME, fileHandle, asCopy);
+    if (res.how === "cancel") return;
+    if (res.handle) { fileHandle = res.handle; if (res.name) { book.name = res.name; ($("docname") as HTMLInputElement).value = res.name; } }
+    lastSavedFile = true;
+    savedLabel = res.how === "handle" || res.how === "picker" ? "Saved to " + (res.name ?? name) : res.how === "share" ? "Copy saved to Files" : "Downloaded " + name;
+    $("savestate").textContent = savedLabel; autosave();
+    toast(res.how === "download" ? "Downloaded " + name : res.how === "share" ? "Saved a copy" : "Saved");
+  } catch (err: any) { console.error(err); toast("Could not save: " + (err?.message ?? err)); }
+}
+async function saveCSV() {
+  const u = book.used(book.sh); const rows: string[][] = [];
+  for (let r = 0; r < u.rows; r++) { const row: string[] = []; for (let c = 0; c < u.cols; c++) row.push(book.cell(book.sh, r, c).text); rows.push(row); }
+  const bytes = new TextEncoder().encode("﻿" + toCSV(rows));
+  const res = await saveBytes(bytes, baseName() + ".csv", "text/csv", null, true); if (res.how !== "cancel") toast("Exported CSV");
+}
+async function openFile() {
+  if (dirty && !lastSavedFile && !(await confirmDlg("Open another file", "Your current work is autosaved on this device, but it is not saved to a file. Open another file anyway?", "Open"))) return;
+  const f = await pickOpen(); if (!f) return;
+  await loadFile(f.file, f.handle);
+}
+async function loadFile(file: File, handle: any) {
+  try {
+    toast("Opening " + file.name);
+    undoStack.length = 0; redoStack.length = 0;
+    if (/\.csv$/i.test(file.name)) {
+      const rows = parseCSV(await file.text()); book.reset(); rows.forEach((row, r) => row.forEach((v, c) => { if (v !== "") book.setRaw(book.sh, r, c, v); })); book.name = file.name.replace(/\.csv$/i, ".xlsx");
+    } else await importInto(book, await file.arrayBuffer(), file.name);
+    fileHandle = handle; sheetSel.clear(); ($("docname") as HTMLInputElement).value = book.name; afterSheetChange();
+    lastSavedFile = true; savedLabel = handle ? "Opened " + file.name : "Opened " + file.name + ". Saved on this device"; $("savestate").textContent = savedLabel; autosave();
+    if (!handle && canSaveInPlace === false) toast("Opened. Use File, Save a copy to save your changes.");
+  } catch (err: any) { console.error(err); toast("Could not open this file: " + (err?.message ?? "unsupported")); }
+}
+async function newFile() {
+  if (!lastSavedFile && dirty && !(await confirmDlg("New spreadsheet", "Start a new spreadsheet? Your current work stays autosaved until you make changes.", "New"))) return;
+  book.reset(); book.name = "Untitled.xlsx"; fileHandle = null; undoStack.length = 0; redoStack.length = 0; sheetSel.clear(); ($("docname") as HTMLInputElement).value = book.name;
+  afterSheetChange(); lastSavedFile = true; savedLabel = "Saved on this device"; $("savestate").textContent = savedLabel; autosave();
+}
+$("docname").addEventListener("change", () => { let n = ($("docname") as HTMLInputElement).value.trim() || "Untitled"; if (!/\.xlsx$/i.test(n)) n = n.replace(/\.[a-z0-9]{1,4}$/i, "") + ".xlsx"; book.name = n; ($("docname") as HTMLInputElement).value = n; fileHandle = null; markDirty(); });
+$("docname").addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") ($("docname") as HTMLInputElement).blur(); });
+
+// ---------------------------------------------------------------- dialogs
+function gotoDialog() {
+  askText("Go to", "Cell or range, such as B2 or A1:C10", "", "Go").then((v) => { if (v) goTo(v); });
+}
+function goTo(text: string): boolean {
+  const t = text.trim(); const sheetSplit = t.includes("!") ? t.split("!") : null;
+  if (sheetSplit) { const i = book.sheets.findIndex((s) => s.name.toLowerCase() === sheetSplit[0].replace(/'/g, "").toLowerCase()); if (i >= 0) switchSheet(i); }
+  const g = parseRange(sheetSplit ? sheetSplit[1] : t); if (!g) { toast("That is not a cell address."); return false; }
+  grid.selectRange(g); grid.ensureVisible(g.r1, g.c1); grid.scroller.focus(); return true;
+}
+function findDialog() {
+  const f = h("input", { type: "text", placeholder: "Find", spellcheck: "false" }), rep = h("input", { type: "text", placeholder: "Replace with", spellcheck: "false" });
+  const cs = h("input", { type: "checkbox" }), whole = h("input", { type: "checkbox" }), info = h("p", {}, "");
+  let pos = { r: grid.ar, c: grid.ac - 1 };
+  const matches = (r: number, c: number) => {
+    const raw = book.raw(book.sh.id, r, c); const shown = book.cell(book.sh, r, c).text; if (!f.value) return false;
+    const a = cs.checked ? f.value : f.value.toLowerCase(); const t = (s: string) => (cs.checked ? s : s.toLowerCase());
+    return whole.checked ? t(shown) === a || t(raw) === a : t(shown).includes(a) || t(raw).includes(a);
+  };
+  const next = (): boolean => {
+    const u = book.used(book.sh); const total = u.rows * u.cols; if (!total) return false;
+    let r = pos.r, c = pos.c;
+    for (let i = 0; i < total; i++) { c++; if (c >= u.cols) { c = 0; r++; } if (r >= u.rows) r = 0; if (matches(r, c)) { pos = { r, c }; grid.select(r, c); return true; } }
+    return false;
+  };
+  const doNext = () => { info.textContent = next() ? "" : "Not found."; };
+  const replaceOne = () => { if (matches(grid.ar, grid.ac)) { const cur = book.raw(book.sh.id, grid.ar, grid.ac); const re = new RegExp(f.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), cs.checked ? "g" : "gi"); mutate(() => book.setRaw(book.sh, grid.ar, grid.ac, whole.checked ? rep.value : cur.replace(re, () => rep.value))); } doNext(); };
+  const replaceAll = () => {
+    const u = book.used(book.sh); let n = 0; const re = new RegExp(f.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), cs.checked ? "g" : "gi");
+    mutate(() => { for (let r = 0; r < u.rows; r++) for (let c = 0; c < u.cols; c++) if (matches(r, c)) { const cur = book.raw(book.sh.id, r, c); book.setRaw(book.sh, r, c, whole.checked ? rep.value : cur.replace(re, () => rep.value)); n++; } });
+    info.textContent = n + " replaced.";
+  };
+  dialog({ title: "Find and replace", body: h("div", {}, h("label", {}, "Find"), f, h("label", {}, "Replace with"), rep,
+    h("label", { class: "chk" }, cs, "Match case"), h("label", { class: "chk" }, whole, "Match entire cell"), info),
+    buttons: [{ label: "Replace all", run: (c) => { replaceAll(); return false; } }, { label: "Replace", run: () => { replaceOne(); return false; } }, { label: "Find next", primary: true, run: () => { doNext(); return false; } }, { label: "Close" }] });
+  f.addEventListener("keydown", (e) => { if (e.key === "Enter") doNext(); });
+}
+function sizeDialog(kind: "col" | "row") {
+  const g = sel(); const cur = kind === "col" ? book.sh.colW[g.c1] ?? DEF_COL : book.sh.rowH[g.r1] ?? DEF_ROW;
+  askText(kind === "col" ? "Column width" : "Row height", "Size in pixels", String(Math.round(cur)), "Apply").then((v) => {
+    const n = parseInt(v ?? "", 10); if (!n || n < 4 || n > 800) return;
+    mutate(() => { if (kind === "col") for (let c = g.c1; c <= g.c2; c++) book.sh.colW[c] = n; else for (let r = g.r1; r <= g.r2; r++) { book.sh.rowH[r] = n; book.sh.hidden.delete(r); } }, true);
+  });
+}
+function customFormatDialog() {
+  const st = book.style(book.sh, grid.ar, grid.ac); const inp = h("input", { type: "text", value: st?.fmt ?? "General", spellcheck: "false" }); const prev = h("p", {});
+  const upd = () => { const v = book.value(book.sh.id, grid.ar, grid.ac); try { prev.textContent = "Preview: " + (v === null || v === undefined || typeof v === "object" ? "(empty)" : formatValue(v, inp.value).text); } catch { prev.textContent = "Preview unavailable"; } };
+  inp.addEventListener("input", upd); upd();
+  dialog({ title: "Custom number format", body: h("div", {}, h("label", {}, "Format code"), inp, prev, h("p", {}, "Examples: #,##0.00   0.0%   yyyy-mm-dd   [$₱-3409] #,##0   0.00E+00")),
+    buttons: [{ label: "Cancel" }, { label: "Apply", primary: true, run: () => { applyStyle({ fmt: inp.value === "General" ? undefined : inp.value }); } }] });
+}
+function filterDialog() {
+  const g = ensureRegion(); const col = grid.ac; if (col < g.c1 || col > g.c2) { toast("Select a cell in the table first."); return; }
+  const header = hasHeader(book, book.sh, g); const r0 = header ? g.r1 + 1 : g.r1; const vals = new Map<string, number>();
+  for (let r = r0; r <= g.r2; r++) { const t = book.cell(book.sh, r, col).text; vals.set(t, (vals.get(t) ?? 0) + 1); }
+  const keys = [...vals.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const on = new Set(book.sh.filter && book.sh.filter.col === col ? book.sh.filter.show : keys);
+  const boxes = keys.map((k) => { const cb = h("input", { type: "checkbox" }) as HTMLInputElement; cb.checked = on.has(k); return { k, cb }; });
+  const list = h("div", { class: "fv" }, ...boxes.map(({ k, cb }) => h("label", { class: "chk" }, cb, (k === "" ? "(blank)" : k) + "  (" + vals.get(k) + ")")));
+  dialog({ title: "Filter by value, column " + colLetter(col), body: list, buttons: [
+    { label: "Show all", run: () => { clearFilter(); } },
+    { label: "Apply", primary: true, run: () => { const show = boxes.filter((b) => b.cb.checked).map((b) => b.k); mutate(() => { clearFilterNow(); const hide = new Set<number>(); for (let r = r0; r <= g.r2; r++) if (!show.includes(book.cell(book.sh, r, col).text)) hide.add(r); hide.forEach((r) => book.sh.hidden.add(r)); book.sh.filter = { col, show, top: r0 }; }, true); toast(hiddenCount() + " rows hidden"); } }] });
+}
+const hiddenCount = () => book.sh.hidden.size;
+function clearFilterNow() { book.sh.hidden.clear(); book.sh.filter = null; }
+function clearFilter() { mutate(() => clearFilterNow(), true); }
+function removeDuplicates() {
+  const g = ensureRegion(); const header = hasHeader(book, book.sh, g); const r0 = header ? g.r1 + 1 : g.r1; const seen = new Set<string>(); const keep: any[][] = []; let removed = 0;
+  for (let r = r0; r <= g.r2; r++) { const row: any[] = []; for (let c = g.c1; c <= g.c2; c++) row.push(book.hf.getCellSerialized({ sheet: book.sh.id, row: r, col: c })); const key = JSON.stringify(row.map((v) => (typeof v === "string" ? v.toLowerCase() : v))); if (seen.has(key)) removed++; else { seen.add(key); keep.push(row); } }
+  if (!removed) { toast("No duplicates found."); return; }
+  mutate(() => { for (let r = r0; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) book.hf.setCellContents({ sheet: book.sh.id, row: r, col: c }, keep[r - r0]?.[c - g.c1] ?? null); });
+  toast(removed + " duplicate " + (removed === 1 ? "row" : "rows") + " removed");
+}
+function sortSel(asc: boolean) { const g = ensureRegion(); const col = Math.min(Math.max(grid.ac, g.c1), g.c2); mutate(() => sortRange(book, book.sh, g, col, asc, hasHeader(book, book.sh, g))); }
+function autoSum() {
+  const g = sel(); const sh = book.sh;
+  if (g.r1 === g.r2 && g.c1 === g.c2) {
+    const r = g.r1, c = g.c1; let top = r - 1; while (top >= 0 && typeof book.value(sh.id, top, c) === "number") top--; top++;
+    if (top < r) { mutate(() => book.setRaw(sh, r, c, `=SUM(${addrName(top, c)}:${addrName(r - 1, c)})`)); return; }
+    let left = c - 1; while (left >= 0 && typeof book.value(sh.id, r, left) === "number") left--; left++;
+    if (left < c) { mutate(() => book.setRaw(sh, r, c, `=SUM(${addrName(r, left)}:${addrName(r, c - 1)})`)); return; }
+    grid.startEdit("=SUM()"); grid.editor.setSelectionRange(5, 5); return;
+  }
+  const below = g.r2 + 1; mutate(() => { for (let c = g.c1; c <= g.c2; c++) book.setRaw(sh, below, c, `=SUM(${addrName(g.r1, c)}:${addrName(g.r2, c)})`); });
+}
+const recentFns: string[] = JSON.parse(localStorage.getItem("numera.recent") || "[]");
+function functionDialog() {
+  const all = [...FUNCTIONS]; const known = new Set(all.map((f) => f.name));
+  try { for (const n of HyperFormula.getRegisteredFunctionNames("enGB")) if (!known.has(n) && !n.includes(".") && !/^_/.test(n)) all.push({ name: n, cat: "Other", desc: "Built-in function.", args: [], ex: "=" + n + "()" }); } catch {}
+  all.sort((a, b) => Number(a.cat === "Other") - Number(b.cat === "Other") || a.name.localeCompare(b.name));
+  const cats = [...CATEGORIES, ...(all.some((f) => f.cat === "Other") ? ["Other"] : [])];
+  let cat = "All", cur: typeof all[0] | null = null;
+  const q = h("input", { type: "text", placeholder: "Search functions", autocomplete: "off", spellcheck: "false" }) as HTMLInputElement;
+  const catEl = h("div", { class: "fncat" }), listEl = h("div", { class: "fnlist" }), docEl = h("div", { class: "fndoc" });
+  const filtered = () => { const s = q.value.trim().toLowerCase(); let a = all; if (cat === "Recent") a = recentFns.map((n) => all.find((f) => f.name === n)!).filter(Boolean); else if (cat !== "All") a = all.filter((f) => f.cat === cat); if (s) a = all.filter((f) => (cat === "All" || cat === "Recent" || f.cat === cat) && (f.name.toLowerCase().includes(s) || f.desc.toLowerCase().includes(s))).sort((x, y) => Number(y.name.toLowerCase().startsWith(s)) - Number(x.name.toLowerCase().startsWith(s))); return a; };
+  const renderDoc = () => {
+    docEl.replaceChildren(); if (!cur) return;
+    const syn = cur.name + "(" + cur.args.map((a, i) => (a[0].includes("...") || a[1].startsWith("Optional") ? "[" + a[0].replace(", ...", "") + "]" : a[0]) + (a[0].includes("...") ? ", …" : "")).join(", ") + ")";
+    let val = ""; if (!/\b[A-Z]{1,2}\d+\b/.test(cur.ex.replace(/"[^"]*"/g, ""))) { try { const t = HyperFormula.buildFromArray([[0]], { licenseKey: "gpl-v3" }); const sid = t.getSheetId(t.getSheetNames()[0]); t.setCellContents({ sheet: sid, row: 0, col: 0 }, cur.ex); const v = t.getCellValue({ sheet: sid, row: 0, col: 0 }); val = typeof v === "object" ? "" : String(v); } catch {} }
+    docEl.append(h("h3", {}, cur.name), h("div", { class: "syn ex" }, syn), h("p", {}, cur.desc));
+    if (cur.args.length) docEl.append(h("h4", {}, "Arguments"), ...cur.args.map(([n, d]) => h("div", { class: "arg" }, h("b", {}, n), h("span", {}, d))));
+    if (cur.ex) docEl.append(h("h4", {}, "Example"), h("div", { class: "ex" }, h("span", {}, cur.ex), h("b", {}, val)));
+  };
+  const renderList = () => {
+    const a = filtered(); if (!cur || !a.includes(cur)) cur = a[0] ?? null;
+    listEl.replaceChildren(...a.map((f) => { const b = h("button", { type: "button", "aria-current": f === cur ? "true" : "false", onclick: () => { cur = f; renderList(); }, ondblclick: () => insert() }, h("b", {}, f.name), h("span", {}, f.desc)); return b; }));
+    if (!a.length) listEl.append(h("p", { style: { padding: "12px" } }, "No functions found.")); renderDoc();
+  };
+  const renderCats = () => catEl.replaceChildren(...cats.map((c) => h("button", { type: "button", "aria-current": c === cat ? "true" : "false", onclick: () => { cat = c; renderCats(); renderList(); } }, c)));
+  let close: () => void;
+  const insert = () => {
+    if (!cur) return; close();
+    recentFns.unshift(cur.name); const uniq = [...new Set(recentFns)].slice(0, 12); localStorage.setItem("numera.recent", JSON.stringify(uniq)); recentFns.length = 0; recentFns.push(...uniq);
+    setTimeout(() => {
+      if (grid.editing) { grid.editor.focus(); grid.insertRef(cur!.name + "()"); const p = grid.editor.selectionStart - 1; grid.editor.setSelectionRange(p, p); }
+      else { grid.startEdit("=" + cur!.name + "()"); const p = grid.editor.value.length - 1; grid.editor.setSelectionRange(p, p); }
+    }, 0);
+  };
+  q.addEventListener("input", () => { cat = cat === "Recent" ? "All" : cat; renderCats(); renderList(); });
+  q.addEventListener("keydown", (e) => { if (e.key === "Enter") insert(); if (e.key === "ArrowDown" || e.key === "ArrowUp") { const a = filtered(); const i = cur ? a.indexOf(cur) : -1; cur = a[Math.max(0, Math.min(a.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))] ?? cur; renderList(); e.preventDefault(); } });
+  const body = h("div", { class: "fnwrap" }, h("div", { class: "fnsearch" }, q), h("div", { class: "fncols" }, catEl, listEl, docEl));
+  close = dialog({ title: "Insert function", body, wide: true, buttons: [{ label: "Cancel" }, { label: "Insert", primary: true, run: (c) => { insert(); } }] });
+  (body.parentElement as HTMLElement).style.padding = "0"; renderCats(); renderList(); q.focus();
+}
+function shortcutsDialog() {
+  const rows: [string, string][] = [["Undo / Redo", "Ctrl+Z / Ctrl+Y"], ["Bold, italic, underline", "Ctrl+B, I, U"], ["Save", "Ctrl+S"], ["Open", "Ctrl+O"], ["Find and replace", "Ctrl+F"], ["Go to cell", "Ctrl+G"], ["Fill down / right", "Ctrl+D / Ctrl+R"], ["Edit cell", "F2 or double-click"], ["New line in cell", "Alt+Enter"], ["Jump to edge of data", "Ctrl+Arrow"], ["Select all", "Ctrl+A"], ["Clear contents", "Delete"]];
+  dialog({ title: "Keyboard shortcuts", body: h("div", {}, ...rows.map(([a, b]) => h("p", { style: { display: "flex", justifyContent: "space-between", margin: "6px 0" } }, h("span", { style: { color: "var(--fg)" } }, a), h("kbd", {}, b)))), buttons: [{ label: "Close", primary: true }], });
+  toast("On Mac, use Cmd in place of Ctrl.", 3500);
+}
+function aboutDialog() {
+  dialog({ title: "About Æramyd Numera", body: h("div", {},
+    h("p", { style: { color: "var(--fg)" } }, "A free spreadsheet that opens and saves .xlsx files. It works offline, has no accounts and no ads. Version " + APP_VERSION + "."),
+    h("p", {}, ABOUT_TAGLINE), h("a", { class: "btn primary about-coffee", href: DONATE_URL, target: "_blank", rel: "noopener" }, h("span", { html: ICON.coffee }), "Grab me a coffee"),
+    h("p", {}, "An app by Æramyd. Source code is GPL-3.0 and on ", h("a", { href: GITHUB_URL, target: "_blank", rel: "noopener" }, "GitHub"), "."),
+    h("p", {}, "Built with HyperFormula (GPL-3.0), ExcelJS (MIT) and Inter (SIL OFL). Your files never leave your device.")), buttons: [{ label: "Close", primary: true }] });
+}
+
+// ---------------------------------------------------------------- menus
+type Menu = { name: string; items: () => MenuItem[] };
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform) && !/Windows/.test(navigator.userAgent); const M = isMac ? "⌘" : "Ctrl+";
+const menus: Menu[] = [
+  { name: "File", items: () => [
+    { label: "New", run: newFile }, { label: "Open...", key: M + "O", run: openFile }, { sep: true },
+    { label: canSaveInPlace ? "Save" : "Save a copy to Files", key: M + "S", run: () => saveFile(false) },
+    ...(canSaveInPlace ? [{ label: "Save as...", run: () => saveFile(true) }] : [{ label: "Download .xlsx", run: () => saveFile(true) }]),
+    { label: "Export CSV (this sheet)", run: saveCSV }, { sep: true },
+    { label: "Rename", run: () => { ($("docname") as HTMLInputElement).focus(); ($("docname") as HTMLInputElement).select(); } } ] },
+  { name: "Edit", items: () => [
+    { label: "Undo", key: M + "Z", run: undo, disabled: !undoStack.length }, { label: "Redo", key: M + "Y", run: redo, disabled: !redoStack.length }, { sep: true },
+    { label: "Cut", key: M + "X", run: () => doCopy(true) }, { label: "Copy", key: M + "C", run: () => doCopy(false) }, { label: "Paste", key: M + "V", run: () => menuPaste(false) }, { label: "Paste values only", run: () => menuPaste(true) }, { sep: true },
+    { label: "Clear contents", key: "Del", run: clearContents }, { label: "Clear formatting", run: () => mutate(() => book.clearStyle(book.sh, sel())) }, { sep: true },
+    { label: "Find and replace...", key: M + "F", run: findDialog }, { label: "Go to...", key: M + "G", run: gotoDialog } ] },
+  { name: "View", items: () => [
+    { label: "Theme", sub: [{ label: "Match device", check: theme() === "system", run: () => setTheme("system") }, { label: "Porcelain (light)", check: theme() === "light", run: () => setTheme("light") }, { label: "Midnight (dark)", check: theme() === "dark", run: () => setTheme("dark") }] },
+    { label: "Properties panel", check: sideOpen(), run: () => toggleSide() }, { sep: true },
+    { label: "Zoom in", run: () => setZoom(grid.zoom + 0.1) }, { label: "Zoom out", run: () => setZoom(grid.zoom - 0.1) }, { label: "Zoom 100%", run: () => setZoom(1) } ] },
+  { name: "Insert", items: () => [
+    { label: "Function...", run: functionDialog }, { label: "AutoSum", run: autoSum }, { sep: true },
+    { label: "Row above", run: () => structure("rows", "before") }, { label: "Row below", run: () => structure("rows", "after") },
+    { label: "Column left", run: () => structure("cols", "before") }, { label: "Column right", run: () => structure("cols", "after") }, { sep: true },
+    { label: "New sheet", run: () => { mutate(() => book.addSheet()); afterSheetChange(); } } ] },
+  { name: "Format", items: () => [
+    { label: "Bold", key: M + "B", run: () => applyStyle({}, "b") }, { label: "Italic", key: M + "I", run: () => applyStyle({}, "i") }, { label: "Underline", key: M + "U", run: () => applyStyle({}, "u") }, { label: "Strikethrough", run: () => applyStyle({}, "s") }, { sep: true },
+    { label: "Number format", sub: [...FORMAT_PRESETS.map((p) => ({ label: p.label, run: () => applyStyle({ fmt: p.fmt === "General" ? undefined : p.fmt }) })), { sep: true }, { label: "Custom...", run: customFormatDialog }] },
+    { label: "Borders", sub: [{ label: "All borders", run: () => borders("all") }, { label: "Outer border", run: () => borders("outer") }, { label: "No borders", run: () => borders("none") }] }, { sep: true },
+    { label: "Merge cells", run: mergeToggle }, { label: "Wrap text", run: () => applyStyle({}, "wrap") }, { sep: true },
+    { label: "Column width...", run: () => sizeDialog("col") }, { label: "Row height...", run: () => sizeDialog("row") },
+    { label: "Fit column to data", run: () => mutate(() => { const g = sel(); for (let c = g.c1; c <= g.c2; c++) book.sh.colW[c] = grid.fitCol(c); }, true) },
+    { label: "Fit row to data", run: () => mutate(() => { const g = sel(); for (let r = g.r1; r <= g.r2; r++) book.sh.rowH[r] = grid.fitRow(r); }, true) }, { sep: true },
+    { label: "Delete row(s)", run: () => structure("rows", "delete") }, { label: "Delete column(s)", run: () => structure("cols", "delete") }, { label: "Clear formatting", run: () => mutate(() => book.clearStyle(book.sh, sel())) } ] },
+  { name: "Sheet", items: () => [
+    { label: "New sheet", run: () => { mutate(() => book.addSheet()); afterSheetChange(); } }, { label: "Rename...", run: () => renameSheet(book.active) },
+    { label: "Duplicate", run: () => { mutate(() => book.duplicateSheet(book.active)); afterSheetChange(); } },
+    { label: "Move left", run: () => moveSheet(-1), disabled: book.active === 0 }, { label: "Move right", run: () => moveSheet(1), disabled: book.active === book.sheets.length - 1 },
+    { label: "Delete", run: deleteSheet, disabled: book.sheets.length < 2 } ] },
+  { name: "Data", items: () => [
+    { label: "Sort ascending (A to Z)", run: () => sortSel(true) }, { label: "Sort descending (Z to A)", run: () => sortSel(false) }, { sep: true },
+    { label: "Filter by value...", run: filterDialog }, { label: "Show all rows", run: clearFilter, disabled: !book.sh.hidden.size }, { label: "Remove duplicates", run: removeDuplicates }, { sep: true },
+    { label: "Fill down", key: M + "D", run: () => fillDir("down") }, { label: "Fill right", key: M + "R", run: () => fillDir("right") }, { sep: true },
+    { label: "Freeze panes", sub: [
+      { label: "Freeze first row", run: () => freeze(1, 0) }, { label: "Freeze first column", run: () => freeze(0, 1) }, { label: "Freeze up to current cell", run: () => freeze(grid.ar, grid.ac) }, { label: "Unfreeze", run: () => freeze(0, 0) }] } ] },
+  { name: "Tools", items: () => [{ label: "AutoSum", run: autoSum }, { label: "Insert function...", run: functionDialog }, { label: "Find and replace...", key: M + "F", run: findDialog }, { label: "Go to...", key: M + "G", run: gotoDialog }] },
+  { name: "Help", items: () => [{ label: "Keyboard shortcuts", run: shortcutsDialog }, { label: "About Æramyd Numera", run: aboutDialog }, { label: "Source code on GitHub", run: () => window.open(GITHUB_URL, "_blank", "noopener") }] },
+];
+function buildMenubar() {
+  const bar = $("menubar"); bar.replaceChildren();
+  for (const m of menus) {
+    const b = h("button", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false" }, m.name);
+    b.addEventListener("click", () => { const open = b.getAttribute("aria-expanded") === "true"; bar.querySelectorAll("button").forEach((x) => x.setAttribute("aria-expanded", "false")); if (open) { closeMenus(); return; } b.setAttribute("aria-expanded", "true"); openMenu(b.getBoundingClientRect(), m.items()); });
+    bar.append(b);
+  }
+  bar.append(h("span", { class: "status", id: "offline" }, "Ready offline"));
+  new MutationObserver(() => { if (!$("menu-layer").childElementCount) bar.querySelectorAll("button").forEach((x) => x.setAttribute("aria-expanded", "false")); }).observe($("menu-layer"), { childList: true });
+}
+function structure(kind: "rows" | "cols", op: "before" | "after" | "delete") {
+  const g = sel(); const sh = book.sh;
+  mutate(() => {
+    if (kind === "rows") { const n = g.r2 - g.r1 + 1; if (op === "delete") deleteRows(book, sh, g.r1, n); else insertRows(book, sh, op === "before" ? g.r1 : g.r2 + 1, n); }
+    else { const n = g.c2 - g.c1 + 1; if (op === "delete") deleteCols(book, sh, g.c1, n); else insertCols(book, sh, op === "before" ? g.c1 : g.c2 + 1, n); }
+  }, true);
+}
+function freeze(r: number, c: number) { mutate(() => { book.sh.freezeR = r; book.sh.freezeC = c; }, true); }
+function borders(kind: "all" | "outer" | "none") {
+  const g = sel();
+  mutate(() => {
+    if (kind === "none") { book.patch(book.sh, g, { bt: false, bb: false, bl: false, br: false }); return; }
+    if (kind === "all") { book.patch(book.sh, g, { bt: true, bb: true, bl: true, br: true }); return; }
+    book.patch(book.sh, { ...g, r2: g.r1 }, { bt: true }); book.patch(book.sh, { ...g, r1: g.r2 }, { bb: true }); book.patch(book.sh, { ...g, c2: g.c1 }, { bl: true }); book.patch(book.sh, { ...g, c1: g.c2 }, { br: true });
+  });
+}
+function mergeToggle() { const g = sel(); const m = book.mergeAt(book.sh, g.r1, g.c1); if (m && m.r1 === g.r1 && m.c1 === g.c1 && m.r2 === g.r2 && m.c2 === g.c2) mutate(() => book.unmerge(book.sh, g)); else if (g.r1 === g.r2 && g.c1 === g.c2) return; else mutate(() => book.merge(book.sh, g)); }
+
+// ---------------------------------------------------------------- sheets
+function switchSheet(i: number) { if (grid.editing) grid.endEdit(true, 0, 0); sheetSel.set(book.sh.id, { ar: grid.ar, ac: grid.ac, fr: grid.fr, fc: grid.fc }); book.active = i; afterSheetChange(); }
+async function renameSheet(i: number) { const v = await askText("Rename sheet", "Sheet name", book.sheets[i].name, "Rename"); if (v === null) return; mutate(() => { if (!book.renameSheet(i, v)) toast("That name is not allowed or already used."); }); buildTabs(); }
+function moveSheet(d: number) { mutate(() => book.moveSheet(book.active, book.active + d)); buildTabs(); }
+async function deleteSheet() { if (book.sheets.length < 2) return; if (!(await confirmDlg("Delete sheet", `Delete "${book.sh.name}"? You can undo this.`, "Delete"))) return; mutate(() => book.removeSheet(book.active)); afterSheetChange(); }
+function buildTabs() {
+  const el = $("tabs"); el.replaceChildren();
+  book.sheets.forEach((s, i) => {
+    const b = h("button", { class: "tab", role: "tab", type: "button", "aria-selected": i === book.active ? "true" : "false" }, s.name);
+    b.addEventListener("click", () => { if (i !== book.active) switchSheet(i); });
+    b.addEventListener("dblclick", () => renameSheet(i));
+    b.addEventListener("contextmenu", (e) => { e.preventDefault(); if (i !== book.active) switchSheet(i); openMenu(b.getBoundingClientRect(), menus.find((m) => m.name === "Sheet")!.items()); });
+    let lp = 0; b.addEventListener("pointerdown", (e) => { if (e.pointerType === "touch") lp = window.setTimeout(() => { if (i !== book.active) switchSheet(i); openMenu(b.getBoundingClientRect(), menus.find((m) => m.name === "Sheet")!.items()); }, 520); });
+    ["pointerup", "pointermove", "pointercancel"].forEach((t) => b.addEventListener(t, () => clearTimeout(lp)));
+    el.append(b);
+  });
+  (el.children[book.active] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+$("addsheet").innerHTML = ICON.plus; $("addsheet").addEventListener("click", () => { mutate(() => book.addSheet()); afterSheetChange(); });
+
+// ---------------------------------------------------------------- toolbar and side panel
+const COLORS = ["#0B1020", "#1E2438", "#6B7186", "#9AA0B4", "#E4E7F0", "#F5F6FA", "#FFFFFF", "#5546FF", "#E7E5FF", "#C23B3B", "#F4D4D4", "#E08A1E", "#FBE7C6", "#2E9B5B", "#D3EEDD", "#2F6FDE", "#D5E3FA", "#F2D13A", "#FBF1B8"];
+const FONTS = ["Inter", "Arial", "Helvetica", "Times New Roman", "Georgia", "Courier New", "Verdana", "Calibri"];
+const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
+const refreshers: (() => void)[] = [];
+function toolBtn(icon: string, label: string, run: () => void, opts: { pressed?: () => boolean; cls?: string; text?: string } = {}) {
+  const b = h("button", { class: "tb " + (opts.cls ?? ""), type: "button", "aria-label": label, title: label }) as HTMLButtonElement;
+  b.innerHTML = icon || opts.text || ""; b.addEventListener("pointerdown", (e) => e.preventDefault()); b.addEventListener("click", () => { run(); if (!grid.editing) grid.scroller.focus({ preventScroll: true }); });
+  if (opts.pressed) refreshers.push(() => b.setAttribute("aria-pressed", String(opts.pressed!()))); return b;
+}
+const cur = (): Style => book.style(book.sh, grid.ar, grid.ac) ?? {};
+function select(options: [string, string][], cls: string, label: string, onchange: (v: string) => void, get: () => string) {
+  const s = h("select", { class: "sel " + cls, "aria-label": label }, ...options.map(([v, t]) => h("option", { value: v }, t))) as HTMLSelectElement;
+  s.addEventListener("change", () => { onchange(s.value); grid.scroller.focus({ preventScroll: true }); }); refreshers.push(() => { const v = get(); if (![...s.options].some((o) => o.value === v)) s.append(h("option", { value: v }, v)); s.value = v; }); return s;
+}
+function colorPicker(kind: "color" | "fill", icon: string, label: string) {
+  const bar = h("span", { class: "bar" }) as HTMLElement; const b = toolBtn("", label, () => {}, {}); b.innerHTML = icon; b.append(bar); b.style.flexDirection = "column"; b.style.display = "inline-flex"; b.style.justifyContent = "center"; b.style.alignItems = "center";
+  let last = kind === "fill" ? "#E7E5FF" : "#5546FF";
+  refreshers.push(() => { bar.style.background = cur()[kind] ?? last; });
+  b.onclick = (e) => {
+    const r = b.getBoundingClientRect(); const items: MenuItem[] = [];
+    const pal = h("div", { class: "swatches", style: { padding: "8px", maxWidth: "260px" } }, ...COLORS.map((c) => { const x = h("button", { class: "sw", style: { background: c }, "aria-label": c, type: "button" }); x.onclick = () => { last = c; applyStyle({ [kind]: c } as any); closeMenus(); }; return x; }),
+      h("button", { class: "sw none", type: "button", "aria-label": "None", onclick: () => { applyStyle({ [kind]: undefined } as any); closeMenus(); } }),
+      h("label", { class: "sw custom", "aria-label": "Custom colour" }, "+", h("input", { type: "color", oninput: (ev: Event) => { last = (ev.target as HTMLInputElement).value.toUpperCase(); applyStyle({ [kind]: last } as any); } })));
+    void items; openMenu(r, []); const m = $("menu-layer").querySelector(".menu")!; m.append(pal); const mr = m.getBoundingClientRect(); if (mr.right > innerWidth - 8) (m as HTMLElement).style.left = innerWidth - mr.width - 8 + "px"; e.stopPropagation();
+  };
+  return b;
+}
+function buildToolbar() {
+  const t = $("toolbar"); t.replaceChildren();
+  const vs = () => h("span", { class: "vs" });
+  const nf = select([...FORMAT_PRESETS.map((p) => [p.fmt, p.label] as [string, string]), ["__custom", "Custom..."]], "nf", "Number format", (v) => { if (v === "__custom") customFormatDialog(); else applyStyle({ fmt: v === "General" ? undefined : v }); }, () => cur().fmt ?? "General");
+  t.append(toolBtn(ICON.undo, "Undo", undo), toolBtn(ICON.redo, "Redo", redo), vs(),
+    select(FONTS.map((f) => [f, f]), "font", "Font", (v) => applyStyle({ font: v === "Inter" ? undefined : v }), () => cur().font ?? "Inter"),
+    select(SIZES.map((s) => [String(s), String(s)]), "size", "Font size", (v) => applyStyle({ size: +v === 12 ? undefined : +v }), () => String(cur().size ?? 12)), vs(),
+    toolBtn("", "Bold", () => applyStyle({}, "b"), { pressed: () => !!cur().b, text: "B" }), toolBtn("", "Italic", () => applyStyle({}, "i"), { pressed: () => !!cur().i, cls: "i", text: "I" }),
+    toolBtn("", "Underline", () => applyStyle({}, "u"), { pressed: () => !!cur().u, cls: "u", text: "U" }), vs(),
+    colorPicker("color", ICON.textColor, "Text colour"), colorPicker("fill", ICON.fillColor, "Fill colour"),
+    toolBtn(ICON.borders, "Borders", () => borders("all")), vs(),
+    toolBtn(ICON.left, "Align left", () => applyStyle({ h: cur().h === "left" ? undefined : "left" }), { pressed: () => cur().h === "left" }),
+    toolBtn(ICON.center, "Align centre", () => applyStyle({ h: cur().h === "center" ? undefined : "center" }), { pressed: () => cur().h === "center" }),
+    toolBtn(ICON.right, "Align right", () => applyStyle({ h: cur().h === "right" ? undefined : "right" }), { pressed: () => cur().h === "right" }),
+    toolBtn(ICON.wrap, "Wrap text", () => applyStyle({}, "wrap"), { pressed: () => !!cur().wrap }), toolBtn(ICON.merge, "Merge cells", mergeToggle, { pressed: () => !!book.mergeAt(book.sh, grid.ar, grid.ac) }), vs(),
+    nf, toolBtn("", "Percent", () => applyStyle({ fmt: "0%" }), { text: "%" }), toolBtn("", "More decimals", () => decimals(1), { text: "+.0" }), toolBtn("", "Fewer decimals", () => decimals(-1), { text: "−.0" }), vs(),
+    toolBtn(ICON.sort, "Sort A to Z", () => sortSel(true)), toolBtn(ICON.filter, "Filter by value", filterDialog), vs(), toolBtn(ICON.sigma, "AutoSum", autoSum));
+}
+function decimals(d: number) {
+  const f = cur().fmt; let fmt = f && f !== "General" ? f : "0"; const m = /0\.(0+)/.exec(fmt);
+  if (d > 0) fmt = m ? fmt.replace(/0\.(0+)/, "0." + m[1] + "0") : fmt.replace(/0(?!.*0)/, "0.0"); else if (m) fmt = m[1].length > 1 ? fmt.replace(/0\.(0+)/, "0." + m[1].slice(1)) : fmt.replace(/0\.0/, "0");
+  if (!/[0#]/.test(fmt)) fmt = "0.0"; applyStyle({ fmt });
+}
+let sideBuilt = false;
+const sideOpen = () => $("side").classList.contains("open");
+function toggleSide(force?: boolean) { const on = force ?? !sideOpen(); $("side").classList.toggle("open", on); localStorage.setItem("numera.side", on ? "1" : "0"); if (on && !sideBuilt) buildSide(); grid.resize(); refreshUI(); }
+function section(title: string, ...kids: Node[]) { return h("details", { class: "sec", open: "" }, h("summary", {}, title), ...kids); }
+function buildSide() {
+  sideBuilt = true; const s = $("side"); s.replaceChildren(h("div", { class: "shead" }, "Properties", h("button", { class: "tb", "aria-label": "Close panel", onclick: () => toggleSide(false), html: ICON.close })));
+  const toggles = (items: [string, string, () => void, () => boolean, string?][]) => h("div", { class: "row" }, ...items.map(([ic, lb, run, pr, cls]) => toolBtn(ic, lb, run, { pressed: pr, cls, text: ic.startsWith("<svg") ? undefined : ic })));
+  const fs = select(FONTS.map((f) => [f, f]), "wide", "Font", (v) => applyStyle({ font: v === "Inter" ? undefined : v }), () => cur().font ?? "Inter");
+  const sz = select(SIZES.map((x) => [String(x), String(x)]), "", "Font size", (v) => applyStyle({ size: +v === 12 ? undefined : +v }), () => String(cur().size ?? 12));
+  const nf = select([...FORMAT_PRESETS.map((p) => [p.fmt, p.label] as [string, string]), ["__custom", "Custom..."]], "wide", "Number format", (v) => { if (v === "__custom") customFormatDialog(); else applyStyle({ fmt: v === "General" ? undefined : v }); }, () => cur().fmt ?? "General");
+  const sw = (kind: "fill") => { const wrap = h("div", { class: "swatches" }); const list = ["", "#F5F6FA", "#E4E7F0", "#E7E5FF", "#9AA0B4", "#0B1020", "#FBE7C6", "#D3EEDD", "#F4D4D4"];
+    list.forEach((c) => { const b = h("button", { class: "sw" + (c ? "" : " none"), type: "button", style: c ? { background: c } : {}, "aria-label": c ? "Fill " + c : "No fill" }) as HTMLButtonElement; b.onclick = () => applyStyle({ fill: c || undefined }); refreshers.push(() => b.setAttribute("aria-pressed", String((cur()[kind] ?? "").toUpperCase() === c.toUpperCase()))); wrap.append(b); });
+    wrap.append(h("label", { class: "sw custom", "aria-label": "Custom fill" }, "+", h("input", { type: "color", oninput: (e: Event) => applyStyle({ fill: (e.target as HTMLInputElement).value.toUpperCase() }) }))); return wrap; };
+  s.append(
+    section("Character", fs, h("div", { class: "row" }, sz, ...[["B", "Bold", "b", ""], ["I", "Italic", "i", "i"], ["U", "Underline", "u", "u"], ["S", "Strikethrough", "s", "s"]].map(([l, n, k, c]) => toolBtn("", n, () => applyStyle({}, k as any), { pressed: () => !!(cur() as any)[k], cls: c, text: l })))),
+    section("Alignment", toggles([[ICON.left, "Align left", () => applyStyle({ h: cur().h === "left" ? undefined : "left" }), () => cur().h === "left"], [ICON.center, "Align centre", () => applyStyle({ h: cur().h === "center" ? undefined : "center" }), () => cur().h === "center"], [ICON.right, "Align right", () => applyStyle({ h: cur().h === "right" ? undefined : "right" }), () => cur().h === "right"],
+      [ICON.top, "Align top", () => applyStyle({ v: cur().v === "top" ? undefined : "top" }), () => cur().v === "top"], [ICON.middle, "Align middle", () => applyStyle({ v: cur().v === "middle" ? undefined : "middle" }), () => cur().v === "middle"], [ICON.bottom, "Align bottom", () => applyStyle({ v: cur().v === "bottom" ? undefined : "bottom" }), () => cur().v === "bottom"]]),
+      h("div", { class: "row" }, ...[["Wrap text", () => applyStyle({}, "wrap"), () => !!cur().wrap], ["Merge cells", mergeToggle, () => !!book.mergeAt(book.sh, grid.ar, grid.ac)]].map(([l, run, pr]: any) => { const b = h("button", { class: "btn", type: "button", onclick: run }, l) as HTMLButtonElement; b.style.flex = "1"; refreshers.push(() => b.style.borderColor = pr() ? "var(--iris)" : ""); return b; }))),
+    section("Number format", nf, h("div", { class: "row" }, toolBtn("", "Percent", () => applyStyle({ fmt: "0%" }), { text: "%" }), toolBtn("", "Thousands", () => applyStyle({ fmt: "#,##0.00" }), { text: "1,0" }), toolBtn("", "More decimals", () => decimals(1), { text: "+.0" }), toolBtn("", "Fewer decimals", () => decimals(-1), { text: "−.0" }))),
+    section("Cell appearance", sw("fill"), h("div", { class: "row" }, toolBtn(ICON.borders, "All borders", () => borders("all")), toolBtn(ICON.borderOuter, "Outer border", () => borders("outer")), toolBtn(ICON.borderNone, "No borders", () => borders("none")))));
+}
+function buildRail() {
+  const r = $("rail"); r.replaceChildren(
+    toolBtn(ICON.sliders, "Properties", () => toggleSide(), { pressed: sideOpen }), toolBtn("", "Insert function", functionDialog, { text: "fx", cls: "i" }),
+    toolBtn(ICON.search, "Find and replace", findDialog));
+}
+
+// ---------------------------------------------------------------- refresh
+function refreshUI() {
+  const g = sel(); nameEl.value = rngName(g);
+  if (!grid.editing) formulaEl.value = book.raw(book.sh.id, grid.ar, grid.ac);
+  refreshers.forEach((f) => f()); stats();
+  $("tabs").querySelectorAll(".tab").forEach((t, i) => t.setAttribute("aria-selected", String(i === book.active)));
+}
+function stats() {
+  const g = sel(); let sum = 0, n = 0, cnt = 0; const u = book.used(book.sh); const r2 = Math.min(g.r2, u.rows - 1), c2 = Math.min(g.c2, u.cols - 1);
+  for (let r = g.r1; r <= r2; r++) { if (book.sh.hidden.has(r)) continue; for (let c = g.c1; c <= c2; c++) { const v = book.value(book.sh.id, r, c); if (v === null || v === undefined) continue; cnt++; if (typeof v === "number") { sum += v; n++; } } }
+  const st = $("stats"); st.replaceChildren();
+  if (book.sheets.length > 1) st.append(h("span", {}, `Sheet ${book.active + 1} of ${book.sheets.length}`));
+  if (cnt > 1 || (cnt === 1 && n === 1 && (g.r1 !== g.r2 || g.c1 !== g.c2))) { if (n) st.append(h("span", {}, "Sum " + formatValue(sum, "#,##0.##").text), h("span", {}, "Average " + formatValue(sum / n, "#,##0.##").text)); st.append(h("span", {}, "Count " + cnt)); }
+  else if (cnt === 1 && n === 1) st.append(h("span", {}, "Sum " + formatValue(sum, "#,##0.##").text), h("span", {}, "Average " + formatValue(sum, "#,##0.##").text), h("span", {}, "Count 1"));
+  if (book.sh.hidden.size) st.append(h("span", {}, book.sh.hidden.size + " rows hidden"));
+}
+function setZoom(z: number) { grid.setZoom(z); ($("zoom") as HTMLInputElement).value = String(Math.round(grid.zoom * 100)); $("zlabel").textContent = Math.round(grid.zoom * 100) + "%"; }
+($("zoom") as HTMLInputElement).addEventListener("input", (e) => setZoom(+(e.target as HTMLInputElement).value / 100));
+$("zin").addEventListener("click", () => setZoom(grid.zoom + 0.1)); $("zout").addEventListener("click", () => setZoom(grid.zoom - 0.1));
+
+// formula bar and name box
+formulaEl.addEventListener("focus", () => { if (!grid.editing) grid.startEdit(undefined, false); });
+formulaEl.addEventListener("input", () => { if (!grid.editing) grid.startEdit(undefined, false); grid.setEditorText(formulaEl.value); });
+formulaEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); grid.setEditorText(formulaEl.value); grid.endEdit(true, 1, 0); grid.scroller.focus(); } else if (e.key === "Escape") { grid.endEdit(false, 0, 0); formulaEl.blur(); grid.scroller.focus(); } });
+nameEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { if (goTo(nameEl.value)) grid.scroller.focus(); } if (e.key === "Escape") { refreshUI(); grid.scroller.focus(); } });
+nameEl.addEventListener("focus", () => nameEl.select());
+$("fx").innerHTML = '<i class="fxi">fx</i>'; $("fx").addEventListener("click", functionDialog);
+$("autosum").innerHTML = ICON.sigma; $("autosum").addEventListener("click", autoSum);
+$("coffee").innerHTML = ICON.coffee;
+
+// ---------------------------------------------------------------- theme
+const theme = () => (localStorage.getItem("numera.theme") as "system" | "light" | "dark") || "system";
+function setTheme(t: "system" | "light" | "dark") { localStorage.setItem("numera.theme", t); applyTheme(); }
+function applyTheme() {
+  const t = theme(); const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light"; grid.setTheme(dark);
+  (document.querySelector('meta[name="theme-color"]') as HTMLMetaElement).content = dark ? "#0B1020" : "#FFFFFF";
+  ($("logo") as HTMLImageElement).src = dark ? "icons/aeramyd-numera-mark-for-dark-backgrounds.svg" : "icons/aeramyd-numera-mark-for-light-backgrounds.svg";
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (theme() === "system") applyTheme(); });
+
+// ---------------------------------------------------------------- install banner, offline, service worker
+let deferred: any = null; const standalone = matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone;
+function showBanner() { if (standalone || localStorage.getItem("numera.banner") === "x") return; $("banner").hidden = false; }
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; showBanner(); });
+if (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) setTimeout(showBanner, 1200);
+$("banner-install").addEventListener("click", async () => { if (deferred) { deferred.prompt(); await deferred.userChoice; deferred = null; $("banner").hidden = true; } else dialog({ title: "Install Æramyd Numera", body: h("p", { style: { color: "var(--fg)" } }, "Tap the Share button in Safari, then choose Add to Home Screen."), buttons: [{ label: "Got it", primary: true }] }); });
+$("banner-dismiss").addEventListener("click", () => { $("banner").hidden = true; localStorage.setItem("numera.banner", "x"); });
+const setOnline = () => { const o = $("offline"); if (o) o.textContent = navigator.onLine ? "Ready offline" : "Offline"; };
+addEventListener("online", setOnline); addEventListener("offline", setOnline);
+if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+(window as any).launchQueue?.setConsumer?.(async (p: any) => { const hd = p.files?.[0]; if (hd) await loadFile(await hd.getFile(), hd); });
+addEventListener("beforeunload", () => { if (dirty) { try { kvSet("current", { snapshot: book.snapshot(), at: Date.now() }); } catch {} } });
+addEventListener("pagehide", () => { if (dirty) kvSet("current", { snapshot: book.snapshot(), at: Date.now() }); });
+addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
+
+// ---------------------------------------------------------------- boot
+async function boot() {
+  buildMenubar(); buildToolbar(); buildRail(); applyTheme();
+  const saved = await kvGet<{ snapshot: string; hasHandle?: boolean }>("current");
+  if (saved?.snapshot) { try { book.restore(saved.snapshot); if (saved.hasHandle) fileHandle = (await kvGet("handle")) ?? null; ($("docname") as HTMLInputElement).value = book.name; } catch (e) { console.warn("restore failed", e); } }
+  if (localStorage.getItem("numera.side") === "1" && innerWidth > 900) toggleSide(true);
+  grid.relayout(); grid.resize(); buildTabs(); refreshUI(); grid.scroller.focus({ preventScroll: true }); dirty = false; lastSavedFile = true;
+  if (!saved?.snapshot) seedDemo();
+}
+function seedDemo() { /* a blank sheet is the right first impression */ }
+const w = window as any; w.__numera = { book, grid, mutate, setZoom, undo, redo, loadFile, exportBytes };
+boot();
