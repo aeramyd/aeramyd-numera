@@ -16,6 +16,9 @@ export interface Callbacks {
   textChanged?(el: HTMLInputElement | HTMLTextAreaElement): void;
   /** Ctrl+Enter while editing: put the text into every selected cell. */
   commitAll?(text: string): void;
+  /** Return a message to refuse the text (the editor stays open), or null to accept it. */
+  validate?(text: string): string | null;
+  notify?(msg: string): void;
 }
 const HW = 46, HH = 28;
 
@@ -373,7 +376,7 @@ export class Grid {
           setTimeout(() => { this.keepEdit = false; el.focus(); }, 0); return;
         }
       }
-      this.endEdit(true, 0, 0);
+      if (!this.endEdit(true, 0, 0)) { e.preventDefault(); return; }
     }
     this.scroller.focus({ preventScroll: true });
     const edge = this.nearEdge(x, y);
@@ -564,18 +567,22 @@ export class Grid {
     this.putRange(); return true;
   }
 
-  endEdit(commit: boolean, dr: number, dc: number) {
-    if (!this.editing) return;
+  /** Ends editing. Returns false if the text was refused (an unreadable formula): the editor stays open. */
+  endEdit(commit: boolean, dr: number, dc: number): boolean {
+    if (!this.editing) return true;
     const { r, c } = this.editCell, text = this.editor.value;
+    if (commit) { const bad = this.cb.validate?.(text); if (bad) { this.cb.notify?.(bad); this.editor.classList.add("bad"); if (document.activeElement !== this.altInput && !this.editor.hidden) this.editor.focus({ preventScroll: true }); return false; } }
+    this.editor.classList.remove("bad");
     this.editing = false; this.editor.hidden = true; this.mirror.hidden = true; this.refHi = []; this.endPoint(); this.cb.editing(false);
     if (commit) this.cb.commit(r, c, text);
     if (dr || dc) this.select(this.ar + dr, this.ac + dc); else this.draw();
     this.scroller.focus({ preventScroll: true });
+    return true;
   }
   private editKey(e: KeyboardEvent) {
     if (this.pointKey(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.code === "Semicolon") { e.preventDefault(); const d = new Date(), p2 = (n: number) => String(n).padStart(2, "0"); this.insertRef(e.shiftKey ? `${p2(d.getHours())}:${p2(d.getMinutes())}` : `${p2(d.getMonth() + 1)}/${p2(d.getDate())}/${d.getFullYear()}`); return; }
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); const text = this.editor.value; this.endEdit(false, 0, 0); this.cb.commitAll?.(text); return; }
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); const text = this.editor.value; const bad = this.cb.validate?.(text); if (bad) { this.cb.notify?.(bad); this.editor.classList.add("bad"); return; } this.endEdit(false, 0, 0); this.cb.commitAll?.(text); return; }
     if (e.key === "Enter" && !e.altKey) { e.preventDefault(); this.endEdit(true, e.shiftKey ? -1 : 1, 0); }
     else if (e.key === "Enter" && e.altKey) { e.preventDefault(); const ed = this.editor, a = ed.selectionStart; ed.value = ed.value.slice(0, a) + "\n" + ed.value.slice(ed.selectionEnd); ed.setSelectionRange(a + 1, a + 1); this.autoSizeEditor(); this.cb.editInput(ed.value); }
     else if (e.key === "Tab") { e.preventDefault(); this.endEdit(true, 0, e.shiftKey ? -1 : 1); }

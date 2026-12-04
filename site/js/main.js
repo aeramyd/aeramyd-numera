@@ -21,6 +21,8 @@ let editingNow = false;
 const grid = new Grid($("grid"), book, {
     select: () => refreshUI(),
     commit: (r, c, text) => mutate(() => book.setRaw(book.sh, r, c, text)),
+    validate: (text) => book.formulaProblem(text),
+    notify: (msg) => toast(msg, 4200),
     key: (e) => shortcut(e),
     clear: () => clearContents(),
     fill: (src, dst) => fillRange(src, dst),
@@ -302,8 +304,8 @@ function fillDir(dir) {
 const stepSheet = (d) => { const i = book.active + d; if (i >= 0 && i < book.sheets.length)
     switchSheet(i); };
 const newSheet = () => { mutate(() => book.addSheet()); afterSheetChange(); };
-const finishEdit = (fn) => () => { if (grid.editing)
-    grid.endEdit(true, 0, 0); fn(); };
+const finishEdit = (fn) => () => { if (grid.editing && !grid.endEdit(true, 0, 0))
+    return; fn(); };
 function selectCols() { const g = sel(); grid.selectRange({ r1: 0, c1: g.c1, r2: grid.nRows - 1, c2: g.c2 }); }
 function selectRows() { const g = sel(); grid.selectRange({ r1: g.r1, c1: 0, r2: g.r2, c2: grid.nCols - 1 }); }
 function insDel(op) {
@@ -392,8 +394,8 @@ document.addEventListener("keydown", (e) => {
 function baseName() { return book.name.replace(/\.(xlsx|csv)$/i, ""); }
 async function exportBytes() { return exportXlsx(book); }
 async function saveFile(asCopy) {
-    if (grid.editing)
-        grid.endEdit(true, 0, 0);
+    if (grid.editing && !grid.endEdit(true, 0, 0))
+        return;
     try {
         const bytes = await exportBytes();
         const name = baseName() + ".xlsx";
@@ -988,8 +990,8 @@ else if (g.r1 === g.r2 && g.c1 === g.c2)
     return;
 else
     mutate(() => book.merge(book.sh, g)); }
-function switchSheet(i) { if (grid.editing)
-    grid.endEdit(true, 0, 0); sheetSel.set(book.sh.id, { ar: grid.ar, ac: grid.ac, fr: grid.fr, fc: grid.fc }); book.active = i; afterSheetChange(); }
+function switchSheet(i) { if (grid.editing && !grid.endEdit(true, 0, 0))
+    return; sheetSel.set(book.sh.id, { ar: grid.ar, ac: grid.ac, fr: grid.fr, fc: grid.fc }); book.active = i; afterSheetChange(); }
 async function renameSheet(i) { const v = await askText("Rename sheet", "Sheet name", book.sheets[i].name, "Rename"); if (v === null)
     return; mutate(() => { if (!book.renameSheet(i, v))
     toast("That name is not allowed or already used."); }); buildTabs(); }
@@ -1183,8 +1185,8 @@ formulaEl.addEventListener("input", () => { if (!grid.editing)
 formulaEl.addEventListener("keydown", (e) => { if (e.key === "Enter") {
     e.preventDefault();
     grid.setEditorText(formulaEl.value);
-    grid.endEdit(true, 1, 0);
-    grid.scroller.focus();
+    if (grid.endEdit(true, 1, 0))
+        grid.scroller.focus();
 }
 else if (e.key === "Escape") {
     grid.endEdit(false, 0, 0);

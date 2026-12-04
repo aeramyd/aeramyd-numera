@@ -28,6 +28,20 @@ export function newMeta(id, name) {
     return { id, name, styles: new Map(), merges: [], colW: {}, rowH: {}, hidden: new Set(), freezeR: 0, freezeC: 0, filter: null };
 }
 const HF_CONFIG = { licenseKey: "gpl-v3", useColumnIndex: false, maxRows: 100000, maxColumns: 1000, dateFormats: ["MM/DD/YYYY", "MM/DD/YY", "YYYY-MM-DD", "D MMM YYYY"], timeFormats: ["hh:mm", "hh:mm:ss.sss"] };
+export function errCode(v) {
+    switch (v?.type) {
+        case "NAME": return "#NAME?";
+        case "VALUE": return "#VALUE!";
+        case "DIV_BY_ZERO": return "#DIV/0!";
+        case "REF": return "#REF!";
+        case "NA": return "#N/A";
+        case "NUM": return "#NUM!";
+        case "NULL": return "#NULL!";
+        case "SPILL": return "#SPILL!";
+        case "CYCLE": return "#REF!";
+        default: return "#VALUE!";
+    }
+}
 export class Book {
     hf;
     sheets = [];
@@ -64,10 +78,32 @@ export class Book {
         if (v === null || v === undefined)
             return { text: "", num: false, err: false };
         if (typeof v === "object")
-            return { text: String(v.value ?? "#ERROR!"), num: false, err: true };
+            return { text: errCode(v), num: false, err: true };
         const st = sh.styles.get(r + "," + c);
         const f = formatValue(v, st?.fmt);
         return { text: f.text, color: f.color, num: typeof v === "number", err: false };
+    }
+    formulaProblem(text) {
+        if (!text.startsWith("=") || this.hf.validateFormula(text))
+            return null;
+        let depth = 0, q = false;
+        for (const ch of text) {
+            if (ch === '"')
+                q = !q;
+            else if (!q) {
+                if (ch === "(")
+                    depth++;
+                else if (ch === ")")
+                    depth--;
+            }
+        }
+        if (q)
+            return "This formula has a quote that is not closed. Fix it, or press Esc to cancel.";
+        if (depth > 0)
+            return "This formula is missing a closing parenthesis. Fix it, or press Esc to cancel.";
+        if (depth < 0)
+            return "This formula has an extra closing parenthesis. Fix it, or press Esc to cancel.";
+        return "This formula is not complete or has a typo. Fix it, or press Esc to cancel.";
     }
     setRaw(sh, r, c, text) {
         const a = { sheet: sh.id, row: r, col: c };

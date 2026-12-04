@@ -26,6 +26,8 @@ let editingNow = false;
 const grid = new Grid($("grid"), book, {
   select: () => refreshUI(),
   commit: (r, c, text) => mutate(() => book.setRaw(book.sh, r, c, text)),
+  validate: (text) => book.formulaProblem(text),
+  notify: (msg) => toast(msg, 4200),
   key: (e) => shortcut(e),
   clear: () => clearContents(),
   fill: (src, dst) => fillRange(src, dst),
@@ -168,7 +170,7 @@ function fillDir(dir: "down" | "right") {
 // ---------------------------------------------------------------- shortcuts
 const stepSheet = (d: number) => { const i = book.active + d; if (i >= 0 && i < book.sheets.length) switchSheet(i); };
 const newSheet = () => { mutate(() => book.addSheet()); afterSheetChange(); };
-const finishEdit = (fn: () => void) => () => { if (grid.editing) grid.endEdit(true, 0, 0); fn(); };
+const finishEdit = (fn: () => void) => () => { if (grid.editing && !grid.endEdit(true, 0, 0)) return; fn(); };
 function selectCols() { const g = sel(); grid.selectRange({ r1: 0, c1: g.c1, r2: grid.nRows - 1, c2: g.c2 }); }
 function selectRows() { const g = sel(); grid.selectRange({ r1: g.r1, c1: 0, r2: g.r2, c2: grid.nCols - 1 }); }
 function insDel(op: "ins" | "del") {
@@ -221,7 +223,7 @@ document.addEventListener("keydown", (e) => {
 function baseName() { return book.name.replace(/\.(xlsx|csv)$/i, ""); }
 async function exportBytes(): Promise<Uint8Array> { return exportXlsx(book); }
 async function saveFile(asCopy: boolean) {
-  if (grid.editing) grid.endEdit(true, 0, 0);
+  if (grid.editing && !grid.endEdit(true, 0, 0)) return;
   try {
     const bytes = await exportBytes(); const name = baseName() + ".xlsx"; book.name = name; ($("docname") as HTMLInputElement).value = name;
     const res = await saveBytes(bytes, name, XLSX_MIME, fileHandle, asCopy);
@@ -517,7 +519,7 @@ function borders(kind: "all" | "outer" | "none") {
 function mergeToggle() { const g = sel(); const m = book.mergeAt(book.sh, g.r1, g.c1); if (m && m.r1 === g.r1 && m.c1 === g.c1 && m.r2 === g.r2 && m.c2 === g.c2) mutate(() => book.unmerge(book.sh, g)); else if (g.r1 === g.r2 && g.c1 === g.c2) return; else mutate(() => book.merge(book.sh, g)); }
 
 // ---------------------------------------------------------------- sheets
-function switchSheet(i: number) { if (grid.editing) grid.endEdit(true, 0, 0); sheetSel.set(book.sh.id, { ar: grid.ar, ac: grid.ac, fr: grid.fr, fc: grid.fc }); book.active = i; afterSheetChange(); }
+function switchSheet(i: number) { if (grid.editing && !grid.endEdit(true, 0, 0)) return; sheetSel.set(book.sh.id, { ar: grid.ar, ac: grid.ac, fr: grid.fr, fc: grid.fc }); book.active = i; afterSheetChange(); }
 async function renameSheet(i: number) { const v = await askText("Rename sheet", "Sheet name", book.sheets[i].name, "Rename"); if (v === null) return; mutate(() => { if (!book.renameSheet(i, v)) toast("That name is not allowed or already used."); }); buildTabs(); }
 function moveSheet(d: number) { mutate(() => book.moveSheet(book.active, book.active + d)); buildTabs(); }
 async function deleteSheet() { if (book.sheets.length < 2) return; if (!(await confirmDlg("Delete sheet", `Delete "${book.sh.name}"? You can undo this.`, "Delete"))) return; mutate(() => book.removeSheet(book.active)); afterSheetChange(); }
@@ -647,7 +649,7 @@ $("zin").addEventListener("click", () => setZoom(grid.zoom + 0.1)); $("zout").ad
 // formula bar and name box
 formulaEl.addEventListener("focus", () => { if (!grid.editing) grid.startEdit(undefined, false); });
 formulaEl.addEventListener("input", () => { if (!grid.editing) grid.startEdit(undefined, false); grid.setEditorText(formulaEl.value); });
-formulaEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); grid.setEditorText(formulaEl.value); grid.endEdit(true, 1, 0); grid.scroller.focus(); } else if (e.key === "Escape") { grid.endEdit(false, 0, 0); formulaEl.blur(); grid.scroller.focus(); } });
+formulaEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); grid.setEditorText(formulaEl.value); if (grid.endEdit(true, 1, 0)) grid.scroller.focus(); } else if (e.key === "Escape") { grid.endEdit(false, 0, 0); formulaEl.blur(); grid.scroller.focus(); } });
 nameEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { if (goTo(nameEl.value)) grid.scroller.focus(); } if (e.key === "Escape") { refreshUI(); grid.scroller.focus(); } });
 nameEl.addEventListener("focus", () => nameEl.select());
 $("fx").innerHTML = '<i class="fxi">fx</i>'; $("fx").addEventListener("click", functionDialog);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.4
+- Fix (iPad Home Screen app): a washed-out band covered the top bar. Our CSS has no blur, filter or transparency, so the cause was a full-screen invisible layer that menus use (position fixed over the whole window) plus no status bar setting. The layer now has zero size, the top bar has its own solid background, and the page declares apple-mobile-web-app-status-bar-style "default". To get the status bar change, delete the icon from the Home Screen and add it again.
+- Fix: a cell showed "#ERROR!" for a formula that cannot be read, such as "=sum(" or "=A2 A3". Such a formula is now refused: the editor stays open with a red outline and a message (missing parenthesis, extra parenthesis, open quote, or typo). Cells only show spreadsheet codes: #NAME?, #VALUE!, #DIV/0!, #REF!, #N/A, #NUM!. A circular reference shows #REF!.
+- Fix: saving a file never writes "#ERROR!" or an unreadable formula into the .xlsx.
+
 ## 1.1.3
 - Fix (root cause of the tall box): the in-cell editor read its line height from the start of the CSS font string, so it took the font weight (400 or 600) as a size and grew to about 550 px. The editor now matches the cell and grows only for new lines or wrapped cells. Typing, F2, Enter or a double click starts editing; one click only selects.
 - Fix: clicking outside an open menu now closes it. The Insert row/column shortcut works for whole-row and whole-column selections regardless of grid growth. "Offline" now shows when the app loads without a connection.

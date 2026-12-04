@@ -1,5 +1,5 @@
 // Æramyd Numera service worker: cache-first offline app shell.
-const VERSION = "1.1.3";
+const VERSION = "1.1.4";
 const CACHE = "numera-" + VERSION;
 const SHELL = [
   "./",

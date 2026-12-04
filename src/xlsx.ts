@@ -1,5 +1,5 @@
 // .xlsx read/write through the vendored ExcelJS (MIT). Styles, number formats, merges, formulas and sizes round trip.
-import { Book, SheetMeta, Style, newMeta, DEF_COL, DEF_ROW } from "./model.js";
+import { Book, SheetMeta, Style, errCode, newMeta, DEF_COL, DEF_ROW } from "./model.js";
 declare const ExcelJS: any;
 declare const HyperFormula: any;
 
@@ -91,8 +91,9 @@ export async function exportXlsx(book: Book): Promise<Uint8Array> {
       const cell = ws.getCell(r + 1, c + 1);
       const f = book.hf.getCellFormula(a), v = book.hf.getCellValue(a);
       const isErr = v && typeof v === "object";
-      if (f) cell.value = { formula: f.slice(1), result: isErr ? { error: String(v.value) } : v ?? undefined };
-      else if (v !== null && v !== undefined) cell.value = isErr ? { error: String(v.value) } : v;
+      if (f && isErr && v.type === "ERROR") cell.value = f; // unreadable formula (pasted): keep it as text so the file opens cleanly
+      else if (f) cell.value = { formula: f.slice(1), result: isErr ? { error: errCode(v) } : v ?? undefined };
+      else if (v !== null && v !== undefined) cell.value = isErr ? { error: errCode(v) } : v;
       if (st) {
         const font: any = { name: st.font ?? "Calibri", size: st.size ?? 11 };
         if (st.b) font.bold = true; if (st.i) font.italic = true; if (st.u) font.underline = true; if (st.s) font.strike = true; if (st.color) font.color = argb(st.color);

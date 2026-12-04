@@ -656,7 +656,10 @@ export class Grid {
                     return;
                 }
             }
-            this.endEdit(true, 0, 0);
+            if (!this.endEdit(true, 0, 0)) {
+                e.preventDefault();
+                return;
+            }
         }
         this.scroller.focus({ preventScroll: true });
         const edge = this.nearEdge(x, y);
@@ -1114,8 +1117,19 @@ export class Grid {
     }
     endEdit(commit, dr, dc) {
         if (!this.editing)
-            return;
+            return true;
         const { r, c } = this.editCell, text = this.editor.value;
+        if (commit) {
+            const bad = this.cb.validate?.(text);
+            if (bad) {
+                this.cb.notify?.(bad);
+                this.editor.classList.add("bad");
+                if (document.activeElement !== this.altInput && !this.editor.hidden)
+                    this.editor.focus({ preventScroll: true });
+                return false;
+            }
+        }
+        this.editor.classList.remove("bad");
         this.editing = false;
         this.editor.hidden = true;
         this.mirror.hidden = true;
@@ -1129,6 +1143,7 @@ export class Grid {
         else
             this.draw();
         this.scroller.focus({ preventScroll: true });
+        return true;
     }
     editKey(e) {
         if (this.pointKey(e))
@@ -1142,6 +1157,12 @@ export class Grid {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             const text = this.editor.value;
+            const bad = this.cb.validate?.(text);
+            if (bad) {
+                this.cb.notify?.(bad);
+                this.editor.classList.add("bad");
+                return;
+            }
             this.endEdit(false, 0, 0);
             this.cb.commitAll?.(text);
             return;
