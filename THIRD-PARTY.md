@@ -1,6 +1,6 @@
 # Third-party code
 
-Each library ships as one vendored file in `public/vendor/` (copies and licence texts also in the studio `shared/vendor/`). Nothing is fetched at runtime.
+Each library ships as one vendored file in `public/vendor/` (licence texts are in `licenses/`). Nothing is fetched at runtime.
 
 | Library | Version | Licence | File |
 |---|---|---|---|
@@ -9,4 +9,4 @@ Each library ships as one vendored file in `public/vendor/` (copies and licence 
 | Inter (variable, latin and latin-ext) | via @fontsource-variable/inter | SIL OFL 1.1 (`fonts/Inter-OFL.txt`) | `fonts/*.woff2` |
 
 HyperFormula 4.0.0 (2 December 2026) changed to a proprietary licence. Do not upgrade past 3.5.0 without a commercial licence.
-Licence texts: `shared/vendor/hyperformula-3.5.0.LICENSE.txt`, `shared/vendor/exceljs-4.4.0.LICENSE.txt`.
+Licence texts: `licenses/hyperformula-3.5.0.LICENSE.txt`, `licenses/exceljs-4.4.0.LICENSE.txt`.
