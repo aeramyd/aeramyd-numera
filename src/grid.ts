@@ -55,6 +55,7 @@ export class Grid {
     this.scroller.addEventListener("pointermove", (e) => this.move(e));
     this.scroller.addEventListener("pointerup", (e) => this.up(e));
     this.scroller.addEventListener("pointercancel", (e) => this.up(e));
+    this.scroller.addEventListener("lostpointercapture", (e) => this.up(e));
     this.scroller.addEventListener("dblclick", (e) => this.dbl(e));
     this.scroller.addEventListener("keydown", (e) => this.keydown(e));
     this.editor.addEventListener("keydown", (e) => this.editKey(e));
@@ -63,6 +64,8 @@ export class Grid {
     this.handle.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); this.handle.setPointerCapture(e.pointerId); this.drag = { kind: "sel" }; });
     this.handle.addEventListener("pointermove", (e) => { if (this.drag?.kind === "sel") this.extendTo(e); });
     this.handle.addEventListener("pointerup", () => { this.drag = null; });
+    this.handle.addEventListener("pointercancel", () => { this.drag = null; });
+    this.handle.addEventListener("lostpointercapture", () => { this.drag = null; });
     this.relayout();
   }
   keepEdit = false;
@@ -383,6 +386,9 @@ export class Grid {
       return;
     }
     const d = this.drag;
+    // A lost pointerup (released outside the window, cancelled gesture) must never leave a drag running:
+    // it would stretch the selection to wherever the pointer goes next.
+    if (e.pointerType === "mouse" && e.buttons === 0) { this.up(e); return; }
     if (d.kind === "col") { this.sh.colW[d.i!] = Math.max(16, Math.round(d.w0! + (e.clientX - d.x0!) / this.zoom)); this.relayout(); }
     else if (d.kind === "row") { this.sh.rowH[d.i!] = Math.max(10, Math.round(d.w0! + (e.clientY - d.x0!) / this.zoom)); this.relayout(); }
     else if (d.kind === "sel" || d.kind === "fill") this.extendTo(e);

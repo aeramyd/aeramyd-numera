@@ -24,21 +24,21 @@
 </head>
 <body>
 <div id="app" data-version="__VERSION__">
-  <div id="banner" class="banner" hidden>
-    <span>Install Æramyd Numera on your Home Screen. It works offline.</span>
-    <button id="banner-install" class="btn primary small">Install</button>
-    <button id="banner-dismiss" class="btn ghost small">Not now</button>
-  </div>
   <header class="top">
-    <img class="logo" src="icons/aeramyd-numera-mark-for-light-backgrounds.svg" alt="" width="34" height="34" id="logo">
+    <img class="logo" src="icons/aeramyd-numera-mark-for-light-backgrounds.svg" alt="Æramyd Numera" width="30" height="30" id="logo">
     <span class="brand">Æramyd Numera</span>
-    <span class="sep"></span>
+    <nav id="menubar" class="menubar" aria-label="Menu"></nav>
     <input id="docname" class="docname" value="Untitled.xlsx" aria-label="File name" spellcheck="false" autocomplete="off">
     <span id="savestate" class="savestate" aria-live="polite">Saved on this device</span>
     <span class="grow"></span>
-    <a id="coffee" class="coffee" href="https://paypal.me/aeramyd" target="_blank" rel="noopener" aria-label="Buy me a coffee" title="is this tool useful for you? grab me a coffee :)"></a>
+    <span class="status" id="offline">Ready offline</span>
+    <button id="coffee" class="coffee" type="button" aria-label="Buy me a coffee" aria-haspopup="dialog" aria-expanded="false"></button>
   </header>
-  <nav id="menubar" class="menubar" aria-label="Menu"></nav>
+  <div id="coffee-card" class="coffee-card" role="dialog" aria-label="Support Æramyd Numera" hidden>
+    <p>Did you find this app useful? Grab me a coffee :)</p>
+    <a id="coffee-buy" class="btn primary" href="https://paypal.me/aeramyd" target="_blank" rel="noopener">Buy me a coffee</a>
+    <button id="coffee-done" class="linkbtn" type="button">I already donated</button>
+  </div>
   <div id="toolbar" class="toolbar" role="toolbar" aria-label="Formatting"></div>
   <div class="fbar">
     <input id="namebox" class="namebox" value="A1" aria-label="Cell address" spellcheck="false" autocomplete="off">

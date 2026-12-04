@@ -357,6 +357,7 @@ function aboutDialog() {
   dialog({ title: "About Æramyd Numera", body: h("div", {},
     h("p", { style: { color: "var(--fg)" } }, "A free spreadsheet that opens and saves .xlsx files. It works offline, has no accounts and no ads. Version " + APP_VERSION + "."),
     h("p", {}, ABOUT_TAGLINE), h("a", { class: "btn primary about-coffee", href: DONATE_URL, target: "_blank", rel: "noopener" }, h("span", { html: ICON.coffee }), "Grab me a coffee"),
+    coffeeHidden ? h("p", {}, h("button", { class: "btn small", type: "button", onclick: () => { setCoffeeHidden(false); toast("Coffee button is back"); } }, "Show coffee button again")) : null,
     h("p", {}, "An app by Æramyd. Source code is GPL-3.0 and on ", h("a", { href: GITHUB_URL, target: "_blank", rel: "noopener" }, "GitHub"), "."),
     h("p", {}, "Built with HyperFormula (GPL-3.0), ExcelJS (MIT) and Inter (SIL OFL). Your files never leave your device.")), buttons: [{ label: "Close", primary: true }] });
 }
@@ -406,7 +407,7 @@ const menus: Menu[] = [
     { label: "Freeze panes", sub: [
       { label: "Freeze first row", run: () => freeze(1, 0) }, { label: "Freeze first column", run: () => freeze(0, 1) }, { label: "Freeze up to current cell", run: () => freeze(grid.ar, grid.ac) }, { label: "Unfreeze", run: () => freeze(0, 0) }] } ] },
   { name: "Tools", items: () => [{ label: "AutoSum", run: autoSum }, { label: "Insert function...", run: functionDialog }, { label: "Find and replace...", key: M + "F", run: findDialog }, { label: "Go to...", key: M + "G", run: gotoDialog }] },
-  { name: "Help", items: () => [{ label: "Keyboard shortcuts", run: shortcutsDialog }, { label: "About Æramyd Numera", run: aboutDialog }, { label: "Source code on GitHub", run: () => window.open(GITHUB_URL, "_blank", "noopener") }] },
+  { name: "Help", items: () => [{ label: "Install app", run: installApp }, { label: "Keyboard shortcuts", run: shortcutsDialog }, { label: "About Æramyd Numera", run: aboutDialog }, { label: "Source code on GitHub", run: () => window.open(GITHUB_URL, "_blank", "noopener") }] },
 ];
 function buildMenubar() {
   const bar = $("menubar"); bar.replaceChildren();
@@ -415,7 +416,6 @@ function buildMenubar() {
     b.addEventListener("click", () => { const open = b.getAttribute("aria-expanded") === "true"; bar.querySelectorAll("button").forEach((x) => x.setAttribute("aria-expanded", "false")); if (open) { closeMenus(); return; } b.setAttribute("aria-expanded", "true"); openMenu(b.getBoundingClientRect(), m.items()); });
     bar.append(b);
   }
-  bar.append(h("span", { class: "status", id: "offline" }, "Ready offline"));
   new MutationObserver(() => { if (!$("menu-layer").childElementCount) bar.querySelectorAll("button").forEach((x) => x.setAttribute("aria-expanded", "false")); }).observe($("menu-layer"), { childList: true });
 }
 function structure(kind: "rows" | "cols", op: "before" | "after" | "delete") {
@@ -577,11 +577,32 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if
 
 // ---------------------------------------------------------------- install banner, offline, service worker
 let deferred: any = null; const standalone = matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone;
-function showBanner() { if (standalone || localStorage.getItem("numera.banner") === "x") return; $("banner").hidden = false; }
-window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; showBanner(); });
-if (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) setTimeout(showBanner, 1200);
-$("banner-install").addEventListener("click", async () => { if (deferred) { deferred.prompt(); await deferred.userChoice; deferred = null; $("banner").hidden = true; } else dialog({ title: "Install Æramyd Numera", body: h("p", { style: { color: "var(--fg)" } }, "Tap the Share button in Safari, then choose Add to Home Screen."), buttons: [{ label: "Got it", primary: true }] }); });
-$("banner-dismiss").addEventListener("click", () => { $("banner").hidden = true; localStorage.setItem("numera.banner", "x"); });
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; });
+const isApple = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+async function installApp() {
+  if (standalone) { toast("Already installed on this device"); return; }
+  if (deferred) { deferred.prompt(); await deferred.userChoice; deferred = null; return; }
+  const li = (t: string) => h("li", {}, t);
+  dialog({ title: "Install Æramyd Numera", body: h("div", { style: { color: "var(--fg)" } },
+    h("p", {}, isApple ? "On iPad or iPhone, use Safari:" : "iPad and iPhone have no install button, so use Safari:"),
+    h("ol", { style: { margin: "0 0 10px", paddingLeft: "20px" } }, li("Tap the Share button."), li("Choose Add to Home Screen."), li("Tap Add.")),
+    h("p", {}, "On Chrome or Edge for desktop and Android, use the install icon in the address bar, or the browser menu, then Install app.")), buttons: [{ label: "Got it", primary: true }] });
+}
+// coffee button: a small card, plus an honor-system "already donated" flag kept in IndexedDB
+const coffeeBtn = $("coffee"), coffeeCard = $("coffee-card");
+let coffeeHidden = false;
+function setCoffeeHidden(v: boolean) { coffeeHidden = v; coffeeBtn.hidden = v; coffeeCard.hidden = true; kvSet("coffeeHidden", v); }
+function closeCoffee() { coffeeCard.hidden = true; coffeeBtn.setAttribute("aria-expanded", "false"); }
+coffeeBtn.addEventListener("click", (e) => {
+  e.stopPropagation(); closeMenus();
+  if (!coffeeCard.hidden) { closeCoffee(); return; }
+  const r = coffeeBtn.getBoundingClientRect(); coffeeCard.hidden = false; coffeeBtn.setAttribute("aria-expanded", "true");
+  coffeeCard.style.top = r.bottom + 10 + "px"; coffeeCard.style.left = Math.max(8, Math.min(innerWidth - 280, r.right - 272)) + "px";
+});
+document.addEventListener("pointerdown", (e) => { if (!coffeeCard.hidden && !coffeeCard.contains(e.target as Node) && !coffeeBtn.contains(e.target as Node)) closeCoffee(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape") closeCoffee(); });
+$("coffee-buy").addEventListener("click", () => closeCoffee());
+$("coffee-done").addEventListener("click", () => { setCoffeeHidden(true); toast("Thank you."); });
 const setOnline = () => { const o = $("offline"); if (o) o.textContent = navigator.onLine ? "Ready offline" : "Offline"; };
 addEventListener("online", setOnline); addEventListener("offline", setOnline);
 if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -593,6 +614,7 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
 // ---------------------------------------------------------------- boot
 async function boot() {
   buildMenubar(); buildToolbar(); buildRail(); applyTheme();
+  if (await kvGet("coffeeHidden")) { coffeeHidden = true; coffeeBtn.hidden = true; }
   const saved = await kvGet<{ snapshot: string; hasHandle?: boolean }>("current");
   if (saved?.snapshot) { try { book.restore(saved.snapshot); if (saved.hasHandle) fileHandle = (await kvGet("handle")) ?? null; ($("docname") as HTMLInputElement).value = book.name; } catch (e) { console.warn("restore failed", e); } }
   if (localStorage.getItem("numera.side") === "1" && innerWidth > 900) toggleSide(true);
