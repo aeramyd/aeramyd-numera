@@ -23,10 +23,10 @@
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
-<div id="app" data-version="1.1.2">
+<div id="app" data-version="1.1.3">
   <header class="top">
     <img class="logo" src="icons/aeramyd-numera-mark-for-light-backgrounds.svg" alt="Æramyd Numera" width="30" height="30" id="logo">
-    <span class="brand">Æramyd Numera</span>
+    <span class="brand">Numera</span>
     <nav id="menubar" class="menubar" aria-label="Menu"></nav>
     <input id="docname" class="docname" value="Untitled.xlsx" aria-label="File name" spellcheck="false" autocomplete="off">
     <span id="savestate" class="savestate" aria-live="polite">Saved on this device</span>
@@ -44,7 +44,7 @@
     <input id="namebox" class="namebox" value="A1" aria-label="Cell address" spellcheck="false" autocomplete="off">
     <button id="fx" class="tb" aria-label="Insert function" title="Insert function"><i class="fxi">fx</i></button>
     <button id="autosum" class="tb" aria-label="Sum" title="AutoSum"></button>
-    <input id="formula" class="formula" aria-label="Formula bar" spellcheck="false" autocomplete="off" autocapitalize="off">
+    <div class="fwrap"><div id="fmirror" class="fmirror" aria-hidden="true"></div><input id="formula" class="formula" aria-label="Formula bar" spellcheck="false" autocomplete="off" autocapitalize="off"></div>
   </div>
   <div class="main">
     <div id="grid" class="gridhost"></div>
@@ -54,8 +54,7 @@
   <footer class="bottom">
     <div id="tabs" class="tabs" role="tablist"></div>
     <button id="addsheet" class="tb" aria-label="Add sheet"></button>
-    <span class="grow"></span>
-    <span id="stats" class="stats"></span>
+    <span id="stats" class="stats" aria-live="polite">Ready</span>
     <span class="zoom"><button id="zout" class="tb" aria-label="Zoom out">&minus;</button><input id="zoom" type="range" min="50" max="200" step="10" value="100" aria-label="Zoom"><button id="zin" class="tb" aria-label="Zoom in">+</button><span id="zlabel">100%</span></span>
   </footer>
   <div id="menu-layer"></div>

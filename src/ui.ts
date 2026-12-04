@@ -16,20 +16,31 @@ export interface MenuItem { label?: string; key?: string; run?: () => void; sub?
 const layer = () => document.getElementById("menu-layer")!;
 let closers: (() => void)[] = [];
 export function closeMenus() { closers.forEach((f) => f()); closers = []; layer().replaceChildren(); layer().style.pointerEvents = "none"; }
+/** Set by the menu bar: switch to the neighbouring top-level menu (-1 left, +1 right). */
+let menuNav: ((d: number) => void) | null = null;
+export function setMenuNav(fn: (d: number) => void) { menuNav = fn; }
+export const menuIsOpen = () => !!layer().querySelector(".menu");
 
-export function openMenu(anchor: DOMRect, items: MenuItem[], depth = 0, opener?: HTMLElement) {
+export function openMenu(anchor: DOMRect, items: MenuItem[], depth = 0, opener?: HTMLElement, viaKeyboard = false) {
   if (depth === 0) closeMenus();
   const m = h("div", { class: "menu", role: "menu" });
-  const L = layer(); L.style.pointerEvents = "auto";
+  const L = layer();
   const build = () => {
     for (const it of items) {
       if (it.sep) { m.append(h("hr")); continue; }
-      const b = h("button", { role: "menuitem", disabled: it.disabled, type: "button" }, h("span", {}, (it.check ? "✓  " : "") + (it.label ?? "")), it.sub ? h("span", { class: "k" }, "›") : it.key ? h("span", { class: "k" }, it.key) : null);
+      const b = h("button", { role: "menuitem", disabled: it.disabled, type: "button" }, h("span", {}, (it.check ? "\u2713  " : "") + (it.label ?? "")), it.sub ? h("span", { class: "k" }, "\u203a") : it.key ? h("span", { class: "k" }, it.key) : null);
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         if (it.sub) { trimTo(depth + 1); const r = b.getBoundingClientRect(); openMenu(r, it.sub, depth + 1, b); return; }
         closeMenus(); it.run?.();
       });
+      // hover: highlight, and open or close submenus like a desktop menu
+      b.addEventListener("pointerenter", (e) => {
+        if (e.pointerType === "touch" || it.disabled) return;
+        trimTo(depth + 1); b.focus({ preventScroll: true });
+        if (it.sub) openMenu(b.getBoundingClientRect(), it.sub, depth + 1, b);
+      });
+      if (it.sub) b.dataset.sub = "1";
       m.append(b);
     }
   };
@@ -40,10 +51,26 @@ export function openMenu(anchor: DOMRect, items: MenuItem[], depth = 0, opener?:
   if (y + mr.height > vh - 8) y = Math.max(8, vh - mr.height - 8);
   m.style.left = x + "px"; m.style.top = y + "px"; m.dataset.depth = String(depth);
   if (depth === 0) {
-    L.onpointerdown = (e) => { if (!(e.target as HTMLElement).closest(".menu")) { closeMenus(); } };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") closeMenus(); };
-    document.addEventListener("keydown", esc, true); closers.push(() => document.removeEventListener("keydown", esc, true));
-    (m.querySelector("button:not([disabled])") as HTMLElement | null)?.focus();
+    // click outside closes (the layer itself lets clicks through so the menu bar stays hoverable)
+    const out = (e: PointerEvent) => { const t = e.target as HTMLElement; if (!t.closest(".menu") && !t.closest("#menubar")) closeMenus(); };
+    document.addEventListener("pointerdown", out, true); closers.push(() => document.removeEventListener("pointerdown", out, true));
+    const key = (e: KeyboardEvent) => {
+      const menus = [...L.querySelectorAll<HTMLElement>(".menu")]; const cur = menus[menus.length - 1]; if (!cur) return;
+      const btns = [...cur.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
+      const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenus(); return; }
+      if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); btns[(i + 1) % btns.length]?.focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); btns[(i - 1 + btns.length) % btns.length]?.focus(); }
+      else if (e.key === "ArrowRight") {
+        e.preventDefault(); e.stopPropagation();
+        const f = btns[i]; if (f?.dataset.sub) { f.click(); const sm = [...L.querySelectorAll<HTMLElement>(".menu")].pop(); sm?.querySelector<HTMLElement>("button:not([disabled])")?.focus(); } else menuNav?.(1);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault(); e.stopPropagation();
+        if (menus.length > 1) { const d = menus.length - 1; trimTo(d); (L.querySelector<HTMLElement>(".menu:last-child button[data-sub]:focus") ?? [...L.querySelectorAll<HTMLElement>(".menu")].pop()?.querySelector<HTMLElement>("button[data-sub]"))?.focus(); } else menuNav?.(-1);
+      } else if (e.key === "Home") { e.preventDefault(); btns[0]?.focus(); } else if (e.key === "End") { e.preventDefault(); btns[btns.length - 1]?.focus(); }
+    };
+    document.addEventListener("keydown", key, true); closers.push(() => document.removeEventListener("keydown", key, true));
+    if (viaKeyboard || true) (m.querySelector("button:not([disabled])") as HTMLElement | null)?.focus({ preventScroll: true });
   }
   void opener;
 }

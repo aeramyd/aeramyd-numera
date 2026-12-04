@@ -15,7 +15,15 @@ export class Grid {
     canvas;
     ctx;
     editor;
+    mirror;
     handle;
+    altInput = null;
+    showFormulas = false;
+    refHi = [];
+    pointSpan = null;
+    pointAnchor = null;
+    pointCur = null;
+    edPx = 12;
     W = 0;
     H = 0;
     dpr = 1;
@@ -56,10 +64,12 @@ export class Grid {
         this.editor.hidden = true;
         this.editor.rows = 1;
         this.editor.spellcheck = false;
+        this.mirror = document.createElement("div");
+        this.mirror.className = "grid-mirror";
         this.handle = document.createElement("div");
         this.handle.className = "grid-handle";
         this.handle.hidden = true;
-        host.append(this.canvas, this.scroller, this.editor, this.handle);
+        host.append(this.canvas, this.scroller, this.mirror, this.editor, this.handle);
         this.ctx = this.canvas.getContext("2d");
         this.measure = document.createElement("canvas").getContext("2d");
         new ResizeObserver(() => this.resize()).observe(host);
@@ -72,7 +82,8 @@ export class Grid {
         this.scroller.addEventListener("dblclick", (e) => this.dbl(e));
         this.scroller.addEventListener("keydown", (e) => this.keydown(e));
         this.editor.addEventListener("keydown", (e) => this.editKey(e));
-        this.editor.addEventListener("input", () => { this.autoSizeEditor(); this.cb.editInput(this.editor.value); });
+        this.editor.addEventListener("input", () => { this.endPoint(); this.autoSizeEditor(); this.cb.editInput(this.editor.value); this.cb.textChanged?.(this.editor); });
+        this.editor.addEventListener("pointerdown", () => this.endPoint());
         this.editor.addEventListener("blur", () => { if (this.editing && !this.keepEdit)
             this.endEdit(true, 0, 0); });
         this.handle.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); this.handle.setPointerCapture(e.pointerId); this.drag = { kind: "sel" }; });
@@ -374,9 +385,14 @@ export class Grid {
                 this.paintBorders(R, st);
                 if (this.editing && this.editCell.r === r && this.editCell.c === c)
                     continue;
-                const cell = book.cell(sh, r, c);
+                let cell = book.cell(sh, r, c);
                 if (cell.text === "")
                     continue;
+                if (this.showFormulas) {
+                    const raw = book.raw(sh.id, r, c);
+                    if (raw.startsWith("="))
+                        cell = { ...cell, text: raw, num: false, err: false, color: undefined };
+                }
                 this.paintText(r, c, g, R, cell, st);
             }
         }
@@ -512,6 +528,14 @@ export class Grid {
             ctx.beginPath();
             ctx.rect(x0, y0, x1 - x0, y1 - y0);
             ctx.clip();
+            for (const h of this.refHi) {
+                const Q = this.rectOf(h.g);
+                ctx.fillStyle = h.color + "22";
+                ctx.fillRect(Q.x, Q.y, Q.w, Q.h);
+                ctx.strokeStyle = h.color;
+                ctx.lineWidth = 2;
+                ctx.strokeRect(Q.x + 1, Q.y + 1, Q.w - 2, Q.h - 2);
+            }
             const single = g.r1 === g.r2 && g.c1 === g.c2 || (this.book.mergeAt(this.sh, this.ar, this.ac) && JSON.stringify(this.book.mergeAt(this.sh, this.ar, this.ac)) === JSON.stringify(g));
             if (!single) {
                 ctx.fillStyle = this.pal.sel;
@@ -616,19 +640,25 @@ export class Grid {
         if (x > this.W - 16 || y > this.H - 16)
             return;
         this.touch = e.pointerType === "touch";
-        this.scroller.focus({ preventScroll: true });
         if (this.editing) {
-            const t = this.editor.value;
-            if (t.startsWith("=") && /[=+\-*/(,^&<>;:]$/.test(t.trimEnd().slice(-1) ? t.trimEnd().slice(-1) : "") && y > HH && x > HW) {
+            if (y > HH && x > HW && this.canPoint()) {
                 const r = this.hitRow(y), c = this.hitCol(x);
-                this.keepEdit = true;
-                this.insertRef(addrName(r, c));
-                setTimeout(() => { this.keepEdit = false; this.editor.focus(); }, 0);
-                e.preventDefault();
-                return;
+                if (r >= 0 && c >= 0) {
+                    e.preventDefault();
+                    this.keepEdit = true;
+                    const el = this.tx();
+                    this.pointAnchor = { r, c };
+                    this.pointCur = { r, c };
+                    this.putRef(addrName(r, c));
+                    this.drag = { kind: "point" };
+                    this.scroller.setPointerCapture(e.pointerId);
+                    setTimeout(() => { this.keepEdit = false; el.focus(); }, 0);
+                    return;
+                }
             }
             this.endEdit(true, 0, 0);
         }
+        this.scroller.focus({ preventScroll: true });
         const edge = this.nearEdge(x, y);
         if (edge && e.pointerType !== "touch") {
             this.scroller.setPointerCapture(e.pointerId);
@@ -731,6 +761,13 @@ export class Grid {
             this.sh.rowH[d.i] = Math.max(10, Math.round(d.w0 + (e.clientY - d.x0) / this.zoom));
             this.relayout();
         }
+        else if (d.kind === "point") {
+            const r = this.hitRow(Math.max(HH + 1, Math.min(this.H - 1, y))), c = this.hitCol(Math.max(HW + 1, Math.min(this.W - 1, x)));
+            if (r >= 0 && c >= 0 && this.pointAnchor) {
+                this.pointCur = { r, c };
+                this.putRange();
+            }
+        }
         else if (d.kind === "sel" || d.kind === "fill")
             this.extendTo(e);
         else if (d.kind === "colsel") {
@@ -788,6 +825,11 @@ export class Grid {
         this.drag = null;
         if (!d)
             return;
+        if (d.kind === "point") {
+            this.keepEdit = true;
+            const el = this.tx();
+            setTimeout(() => { this.keepEdit = false; el.focus(); }, 0);
+        }
         if (d.kind === "fill") {
             const src = d.src, dst = this.sel;
             this.ar = src.r1;
@@ -840,6 +882,7 @@ export class Grid {
             return [dr > 0 ? Math.max(0, Math.min(lim.rows - 1, rr - dr)) || r : dr < 0 ? 0 : r, dc > 0 ? Math.max(0, Math.min(lim.cols - 1, cc - dc)) || c : dc < 0 ? 0 : c];
         return [rr, cc];
     }
+    pageRows() { return Math.max(1, Math.floor((this.H - HH - 16) / (DEF_ROW * this.zoom)) - 1); }
     keydown(e) {
         if (this.editing)
             return;
@@ -879,13 +922,13 @@ export class Grid {
                 return this.select(this.ar, this.ac + (e.shiftKey ? -1 : 1));
             case "Enter":
                 e.preventDefault();
-                return this.select(this.ar + (e.shiftKey ? -1 : 1), this.ac);
+                return e.shiftKey ? this.select(this.ar - 1, this.ac) : this.startEdit();
             case "PageDown":
                 e.preventDefault();
-                return this.select(this.ar + 20, this.ac, e.shiftKey);
+                return this.select(this.ar + this.pageRows(), this.ac, e.shiftKey);
             case "PageUp":
                 e.preventDefault();
-                return this.select(this.ar - 20, this.ac, e.shiftKey);
+                return this.select(this.ar - this.pageRows(), this.ac, e.shiftKey);
             case "Home":
                 e.preventDefault();
                 return this.select(mod ? 0 : this.ar, 0, e.shiftKey);
@@ -926,6 +969,8 @@ export class Grid {
         this.editing = true;
         const ed = this.editor, st = this.book.style(this.sh, base.r, base.c);
         ed.value = initial ?? this.book.raw(this.sh.id, base.r, base.c);
+        this.endPoint();
+        this.edPx = (st?.size ?? 12) * this.zoom;
         ed.hidden = false;
         ed.style.font = this.font(st);
         ed.style.textAlign = st?.h ?? (this.book.cell(this.sh, base.r, base.c).num ? "right" : "left");
@@ -938,6 +983,7 @@ export class Grid {
         }
         this.cb.editing(true);
         this.cb.editInput(ed.value);
+        this.cb.textChanged?.(ed);
         this.draw();
     }
     placeEditor() {
@@ -948,20 +994,40 @@ export class Grid {
         s.left = RR.x + "px";
         s.top = RR.y + "px";
         s.minWidth = RR.w + "px";
-        s.height = RR.h + "px";
         s.width = RR.w + "px";
+        s.height = RR.h + "px";
+        this.editBox = { w: RR.w, h: RR.h };
         this.autoSizeEditor();
     }
+    editBox = { w: 96, h: 26 };
     autoSizeEditor() {
-        const ed = this.editor;
+        const ed = this.editor, st = this.book.style(this.sh, this.editCell.r, this.editCell.c), size = this.edPx, lh = size * 1.3;
         this.measure.font = ed.style.font || "12px Inter";
-        const lines = ed.value.split("\n");
-        const w = Math.max(...lines.map((l) => this.measure.measureText(l).width)) + 22;
-        const minW = parseFloat(ed.style.minWidth) || 0;
-        ed.style.width = Math.min(Math.max(minW, w), Math.max(minW, this.W - parseFloat(ed.style.left || "0") - 4)) + "px";
-        const lh = parseFloat(ed.style.font) || 14;
-        const rowsN = Math.max(1, lines.length);
-        ed.style.height = Math.max(parseFloat(ed.style.height) || 0, rowsN * lh * 1.35 + 8) + "px";
+        let lines = ed.value.split("\n");
+        const wrapped = !!st?.wrap;
+        let w = this.editBox.w;
+        if (!wrapped) {
+            const tw = Math.max(...lines.map((l) => this.measure.measureText(l).width)) + 22;
+            w = Math.min(Math.max(w, tw), Math.max(w, this.W - parseFloat(ed.style.left || "0") - 4));
+        }
+        else {
+            this.ctx.font = ed.style.font;
+            lines = this.wrap(ed.value, w - 12);
+        }
+        ed.style.width = w + "px";
+        ed.style.height = (lines.length > 1 ? Math.max(this.editBox.h, lines.length * lh + 8) : this.editBox.h) + "px";
+        this.syncMirror();
+    }
+    syncMirror() {
+        const ed = this.editor, m = this.mirror.style, s = ed.style;
+        m.left = s.left;
+        m.top = s.top;
+        m.width = s.width;
+        m.height = s.height;
+        m.font = s.font;
+        m.textAlign = s.textAlign;
+        this.mirror.style.whiteSpace = this.book.style(this.sh, this.editCell.r, this.editCell.c)?.wrap ? "pre-wrap" : "pre";
+        this.mirror.hidden = ed.hidden;
     }
     hideEditorPos() { if (this.editing)
         this.placeEditor(); }
@@ -973,8 +1039,78 @@ export class Grid {
         const ed = this.editor, a = ed.selectionStart, b = ed.selectionEnd;
         ed.value = ed.value.slice(0, a) + ref + ed.value.slice(b);
         ed.setSelectionRange(a + ref.length, a + ref.length);
+        this.endPoint();
         this.autoSizeEditor();
         this.cb.editInput(ed.value);
+        this.cb.textChanged?.(ed);
+    }
+    refreshEditor() { if (this.editing) {
+        this.autoSizeEditor();
+        this.cb.editInput(this.editor.value);
+    } }
+    setRefs(list) { this.refHi = list; this.draw(); }
+    tx() { return this.altInput && document.activeElement === this.altInput ? this.altInput : this.editor; }
+    endPoint() { this.pointSpan = null; this.pointAnchor = null; this.pointCur = null; }
+    canPoint() {
+        const el = this.tx(), t = el.value;
+        if (!t.startsWith("="))
+            return false;
+        const a = el.selectionStart ?? t.length;
+        if (this.pointSpan && a === this.pointSpan.e)
+            return true;
+        let q = false;
+        for (let i = 0; i < a; i++)
+            if (t[i] === '"')
+                q = !q;
+        if (q)
+            return false;
+        const prev = t.slice(0, a).trimEnd().slice(-1);
+        return prev !== "" && "=+-*/^&<>(,;".includes(prev);
+    }
+    putRef(ref) {
+        const el = this.tx(), t = el.value;
+        let s0, e0;
+        if (this.pointSpan) {
+            s0 = this.pointSpan.s;
+            e0 = this.pointSpan.e;
+        }
+        else {
+            s0 = el.selectionStart ?? t.length;
+            e0 = el.selectionEnd ?? s0;
+        }
+        el.value = t.slice(0, s0) + ref + t.slice(e0);
+        const pos = s0 + ref.length;
+        el.setSelectionRange(pos, pos);
+        this.pointSpan = { s: s0, e: pos };
+        if (el !== this.editor)
+            this.editor.value = el.value;
+        else
+            this.cb.editInput(el.value);
+        this.autoSizeEditor();
+        this.cb.textChanged?.(el);
+    }
+    putRange() {
+        if (!this.pointAnchor || !this.pointCur)
+            return;
+        const a = this.pointAnchor, b = this.pointCur;
+        const g = this.expandMerges(norm({ r1: a.r, c1: a.c, r2: b.r, c2: b.c }));
+        this.putRef(g.r1 === g.r2 && g.c1 === g.c2 ? addrName(g.r1, g.c1) : rngName(g));
+        this.ensureVisible(b.r, b.c);
+    }
+    pointKey(e) {
+        const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+        if (!d || e.altKey || e.ctrlKey || e.metaKey || this.altInput === document.activeElement || !this.canPoint())
+            return false;
+        e.preventDefault();
+        if (!this.pointCur) {
+            this.pointCur = { ...this.editCell };
+            this.pointAnchor = { ...this.editCell };
+        }
+        this.pointCur = { r: Math.max(0, Math.min(MAX_ROWS - 1, this.pointCur.r + d[0])), c: Math.max(0, Math.min(MAX_COLS - 1, this.pointCur.c + d[1])) };
+        if (!e.shiftKey)
+            this.pointAnchor = { ...this.pointCur };
+        this.putRange();
+        return true;
     }
     endEdit(commit, dr, dc) {
         if (!this.editing)
@@ -982,6 +1118,9 @@ export class Grid {
         const { r, c } = this.editCell, text = this.editor.value;
         this.editing = false;
         this.editor.hidden = true;
+        this.mirror.hidden = true;
+        this.refHi = [];
+        this.endPoint();
         this.cb.editing(false);
         if (commit)
             this.cb.commit(r, c, text);
@@ -992,6 +1131,21 @@ export class Grid {
         this.scroller.focus({ preventScroll: true });
     }
     editKey(e) {
+        if (this.pointKey(e))
+            return;
+        if ((e.ctrlKey || e.metaKey) && e.code === "Semicolon") {
+            e.preventDefault();
+            const d = new Date(), p2 = (n) => String(n).padStart(2, "0");
+            this.insertRef(e.shiftKey ? `${p2(d.getHours())}:${p2(d.getMinutes())}` : `${p2(d.getMonth() + 1)}/${p2(d.getDate())}/${d.getFullYear()}`);
+            return;
+        }
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            const text = this.editor.value;
+            this.endEdit(false, 0, 0);
+            this.cb.commitAll?.(text);
+            return;
+        }
         if (e.key === "Enter" && !e.altKey) {
             e.preventDefault();
             this.endEdit(true, e.shiftKey ? -1 : 1, 0);

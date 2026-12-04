@@ -22,19 +22,21 @@ export function h(tag, attrs = {}, ...kids) {
 const layer = () => document.getElementById("menu-layer");
 let closers = [];
 export function closeMenus() { closers.forEach((f) => f()); closers = []; layer().replaceChildren(); layer().style.pointerEvents = "none"; }
-export function openMenu(anchor, items, depth = 0, opener) {
+let menuNav = null;
+export function setMenuNav(fn) { menuNav = fn; }
+export const menuIsOpen = () => !!layer().querySelector(".menu");
+export function openMenu(anchor, items, depth = 0, opener, viaKeyboard = false) {
     if (depth === 0)
         closeMenus();
     const m = h("div", { class: "menu", role: "menu" });
     const L = layer();
-    L.style.pointerEvents = "auto";
     const build = () => {
         for (const it of items) {
             if (it.sep) {
                 m.append(h("hr"));
                 continue;
             }
-            const b = h("button", { role: "menuitem", disabled: it.disabled, type: "button" }, h("span", {}, (it.check ? "✓  " : "") + (it.label ?? "")), it.sub ? h("span", { class: "k" }, "›") : it.key ? h("span", { class: "k" }, it.key) : null);
+            const b = h("button", { role: "menuitem", disabled: it.disabled, type: "button" }, h("span", {}, (it.check ? "\u2713  " : "") + (it.label ?? "")), it.sub ? h("span", { class: "k" }, "\u203a") : it.key ? h("span", { class: "k" }, it.key) : null);
             b.addEventListener("click", (e) => {
                 e.stopPropagation();
                 if (it.sub) {
@@ -46,6 +48,16 @@ export function openMenu(anchor, items, depth = 0, opener) {
                 closeMenus();
                 it.run?.();
             });
+            b.addEventListener("pointerenter", (e) => {
+                if (e.pointerType === "touch" || it.disabled)
+                    return;
+                trimTo(depth + 1);
+                b.focus({ preventScroll: true });
+                if (it.sub)
+                    openMenu(b.getBoundingClientRect(), it.sub, depth + 1, b);
+            });
+            if (it.sub)
+                b.dataset.sub = "1";
             m.append(b);
         }
     };
@@ -62,14 +74,69 @@ export function openMenu(anchor, items, depth = 0, opener) {
     m.style.top = y + "px";
     m.dataset.depth = String(depth);
     if (depth === 0) {
-        L.onpointerdown = (e) => { if (!e.target.closest(".menu")) {
-            closeMenus();
-        } };
-        const esc = (e) => { if (e.key === "Escape")
+        const out = (e) => { const t = e.target; if (!t.closest(".menu") && !t.closest("#menubar"))
             closeMenus(); };
-        document.addEventListener("keydown", esc, true);
-        closers.push(() => document.removeEventListener("keydown", esc, true));
-        m.querySelector("button:not([disabled])")?.focus();
+        document.addEventListener("pointerdown", out, true);
+        closers.push(() => document.removeEventListener("pointerdown", out, true));
+        const key = (e) => {
+            const menus = [...L.querySelectorAll(".menu")];
+            const cur = menus[menus.length - 1];
+            if (!cur)
+                return;
+            const btns = [...cur.querySelectorAll("button:not([disabled])")];
+            const i = btns.indexOf(document.activeElement);
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeMenus();
+                return;
+            }
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                e.stopPropagation();
+                btns[(i + 1) % btns.length]?.focus();
+            }
+            else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                e.stopPropagation();
+                btns[(i - 1 + btns.length) % btns.length]?.focus();
+            }
+            else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                e.stopPropagation();
+                const f = btns[i];
+                if (f?.dataset.sub) {
+                    f.click();
+                    const sm = [...L.querySelectorAll(".menu")].pop();
+                    sm?.querySelector("button:not([disabled])")?.focus();
+                }
+                else
+                    menuNav?.(1);
+            }
+            else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (menus.length > 1) {
+                    const d = menus.length - 1;
+                    trimTo(d);
+                    (L.querySelector(".menu:last-child button[data-sub]:focus") ?? [...L.querySelectorAll(".menu")].pop()?.querySelector("button[data-sub]"))?.focus();
+                }
+                else
+                    menuNav?.(-1);
+            }
+            else if (e.key === "Home") {
+                e.preventDefault();
+                btns[0]?.focus();
+            }
+            else if (e.key === "End") {
+                e.preventDefault();
+                btns[btns.length - 1]?.focus();
+            }
+        };
+        document.addEventListener("keydown", key, true);
+        closers.push(() => document.removeEventListener("keydown", key, true));
+        if (viaKeyboard || true)
+            m.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
     }
     void opener;
 }
