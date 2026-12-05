@@ -6,6 +6,9 @@ for (const f of ["hyperformula.min.js", "exceljs.min.js"]) vm.runInThisContext(r
 const { Book } = await import(pathToFileURL(join(root, "site/js/model.js")).href);
 const { importInto, exportXlsx } = await import(pathToFileURL(join(root, "site/js/xlsx.js")).href);
 const { formatValue } = await import(pathToFileURL(join(root, "site/js/numfmt.js")).href);
+const { parseDateInput } = await import(pathToFileURL(join(root, "site/js/dates.js")).href);
+const M = await import(pathToFileURL(join(root, "site/js/model.js")).href);
+const { plan, bands, PAPER, MARGINS } = await import(pathToFileURL(join(root, "site/js/print.js")).href);
 let fail = 0; const ok = (c, m) => { if (!c) { fail++; console.log("FAIL", m); } else console.log("ok  ", m); };
 
 // number formats
@@ -46,4 +49,86 @@ ok(b2.value(b2.sheets[1].id, 0, 0) === 24000, "cross-sheet ref");
 // undo snapshot
 const snap = b2.snapshot(); const b3 = new Book(); b3.restore(snap);
 ok(b3.value(b3.sheets[0].id, 2, 1) === 24000 && b3.sheets[0].styles.size === b2.sheets[0].styles.size, "snapshot restore");
+
+// ---- item 8: typed dates become real dates (all of these are 5 Dec 2026)
+const D26 = Math.round((Date.UTC(2026, 11, 5) - Date.UTC(1899, 11, 30)) / 86400000), today = new Date(2026, 11, 5);
+for (const t of ["5dec26", "5DEC26", "5 dec 26", "Dec 5 26", "Dec 5, 2026", "5-Dec-26", "5-Dec-2026", "5 December 2026", "2026-12-05", "2026/12/5", "5/12/26", "5/12/2026", "5.12.26", "Dec 5"]) {
+  const d = parseDateInput(t, "dmy", today); ok(d && d.serial === D26, "date '" + t + "' -> " + (d ? d.serial + " " + d.fmt : "null"));
+}
+ok(parseDateInput("11dec26", "dmy", today)?.serial === D26 + 6, "11dec26");
+ok(parseDateInput("5/12/26", "mdy")?.serial === Math.round((Date.UTC(2026, 4, 12) - Date.UTC(1899, 11, 30)) / 86400000), "5/12/26 follows the device order (month first = 12 May)");
+ok(parseDateInput("25/12/26", "mdy")?.fmt === "d/m/yyyy", "25/12/26 can only be day first");
+ok(parseDateInput("13/12/26", "mdy")?.serial === parseDateInput("13/12/26", "dmy")?.serial, "unambiguous slash date ignores the order");
+for (const t of ["", "hello", "12", "1/2", "32/1/26", "31/2/26", "'5dec26", "=5dec26", "5 dex 26", "march", "3.5", "1,000", "abc 5 def", "2026-13-01"]) ok(parseDateInput(t, "dmy", today) === null, "not a date: '" + t + "'");
+ok(parseDateInput("1/1/29", "dmy")?.serial === Math.round((Date.UTC(2029, 0, 1) - Date.UTC(1899, 11, 30)) / 86400000) && parseDateInput("1/1/30", "dmy")?.serial === Math.round((Date.UTC(1930, 0, 1) - Date.UTC(1899, 11, 30)) / 86400000), "two-digit years: 29 is 2029, 30 is 1930");
+{ // typed into a cell: a real number, a date format, shown like Excel, right aligned (num)
+  const bk = new Book(); bk.dateOrder = "dmy"; const sh = bk.sh;
+  for (const [i, t] of ["5dec26", "11dec26", "Dec 5 26", "5-Dec-26", "5/12/26", "2026-12-05"].entries()) bk.setRaw(sh, i, 0, t);
+  ok([0, 4, 2, 3].every((r) => bk.value(sh.id, r, 0) === (r === 0 || r === 2 || r === 3 || r === 4 ? D26 : 0)), "typed dates are numbers: " + [0, 1, 2, 3, 4, 5].map((r) => bk.value(sh.id, r, 0)).join(","));
+  ok(bk.cell(sh, 0, 0).text === "5-Dec-26" && bk.cell(sh, 0, 0).num, "5dec26 shows 5-Dec-26 and is a number: " + bk.cell(sh, 0, 0).text);
+  ok(bk.cell(sh, 1, 0).text === "11-Dec-26", "11dec26 shows " + bk.cell(sh, 1, 0).text);
+  ok(bk.cell(sh, 4, 0).text === "5/12/2026" && bk.cell(sh, 5, 0).text === "2026-12-05", "slash and ISO keep their style: " + bk.cell(sh, 4, 0).text + " " + bk.cell(sh, 5, 0).text);
+  ok(bk.raw(sh.id, 0, 0) === "5-Dec-26", "editing a date shows it as typed: " + bk.raw(sh.id, 0, 0));
+  bk.setRaw(sh, 6, 0, "'5dec26"); ok(typeof bk.value(sh.id, 6, 0) === "string", "apostrophe keeps it text");
+  bk.patch(sh, { r1: 7, c1: 0, r2: 7, c2: 0 }, { fmt: "@" }); bk.setRaw(sh, 7, 0, "5dec26"); ok(bk.value(sh.id, 7, 0) === "5dec26", "a Text-formatted cell keeps the text");
+}
+
+// ---- item 12: AutoFilter
+{
+  const bk = new Book(); const sh = bk.sh;
+  const rows = [["Date", "Number", "Name", "Remarks"], ["5dec26", 10, "Ann", "ok"], ["6dec26", 25, "Bob", ""], ["7dec26", 5, "Ann", "late"], ["8dec26", 40, "Cy", "ok"], ["9dec26", 25, "bob", "ok"]];
+  rows.forEach((row, r) => row.forEach((v, c) => bk.setRaw(sh, r, c, String(v))));
+  sh.af = { r1: 0, c1: 0, r2: 5, c2: 3, cols: {} };
+  const hid = () => [...sh.hidden].sort().join(",");
+  sh.af.cols[2] = { vals: ["Ann"] }; M.afApply(bk, sh); ok(hid() === "2,4,5", "value filter hides other rows: " + hid());
+  sh.af.cols[1] = { cond: { op: "gt", a: "5" } }; M.afApply(bk, sh); ok(hid() === "2,3,4,5", "two columns filter together (AND): " + hid());
+  ok(M.afActive(sh), "filter is active");
+  delete sh.af.cols[2]; M.afApply(bk, sh); ok(hid() === "3", "clearing one column keeps the other: " + hid());
+  sh.hidden.add(1); sh.af.cols[1] = { cond: { op: "between", a: "10", b: "30" } }; M.afApply(bk, sh); ok(sh.hidden.has(1) && sh.hidden.has(3) && sh.hidden.has(4) && !sh.hidden.has(2) && !sh.hidden.has(5), "between; a row hidden by hand stays hidden: " + hid());
+  M.afClear(sh); ok(hid() === "1" && sh.af === null, "turning the filter off shows filtered rows but not hand-hidden ones: " + hid());
+  sh.af = { r1: 0, c1: 0, r2: 5, c2: 3, cols: { 2: { cond: { op: "begins", a: "a" } } } }; sh.hidden.clear(); M.afApply(bk, sh); ok(hid() === "2,4,5", "text begins with (any case): " + hid());
+  sh.af.cols = { 2: { cond: { op: "contains", a: "o" } } }; M.afApply(bk, sh); ok(hid() === "1,3,4", "text contains: " + hid());
+  sh.af.cols = { 0: { cond: { op: "gt", a: "6dec26" } } }; M.afApply(bk, sh); ok(hid() === "1,2", "date filter: after 6 Dec 2026: " + hid());
+  sh.af.cols = { 3: { vals: [""] } }; M.afApply(bk, sh); ok(hid() === "1,3,4,5", "blanks filter: " + hid());
+  sh.af.cols = {}; M.afApply(bk, sh);
+  // sorting moves whole rows and the filter follows
+  M.sortRange(bk, sh, { r1: 0, c1: 0, r2: 5, c2: 3 }, 1, false, true);
+  ok(bk.value(sh.id, 1, 1) === 40 && bk.value(sh.id, 1, 2) === "Cy" && bk.value(sh.id, 5, 1) === 5 && bk.value(sh.id, 5, 2) === "Ann", "sort Z to A moves whole rows");
+  ok(M.colKind(bk, sh, 0, 1, 5) === "date" && M.colKind(bk, sh, 1, 1, 5) === "number" && M.colKind(bk, sh, 2, 1, 5) === "text", "column kinds");
+  // the filter range follows row inserts and deletes
+  sh.af = { r1: 0, c1: 0, r2: 5, c2: 3, cols: { 1: { vals: ["5"] } } }; M.insertRows(bk, sh, 2, 2); ok(sh.af.r2 === 7 && sh.af.r1 === 0, "insert rows inside the range extends it");
+  M.deleteRows(bk, sh, 0, 1); ok(sh.af === null || sh.af.r1 === 0, "delete header row: " + JSON.stringify(sh.af?.r1));
+}
+// ---- item 13: printing (pagination)
+{
+  const A4 = PAPER.A4, m = MARGINS.normal, W = A4[0] - m.l - m.r, H = A4[1] - m.t - m.b;
+  const colW = Array(4).fill(96), rowH = Array(100).fill(26);
+  const p = plan(colW, rowH, W, H, true);
+  ok(p.scale === 1 && p.cols.length === 1, "4 columns fit one page wide");
+  const per = Math.floor(H / 26); ok(p.rows.length === Math.ceil(100 / per) && p.rows[0][1] === per - 1 && p.rows[1][0] === per, "100 rows break into " + p.rows.length + " pages of " + per + " rows");
+  ok(p.pages.length === p.rows.length, "one page per row band: " + p.pages.length);
+  ok(p.rows.every(([a, b], i) => a === (i ? p.rows[i - 1][1] + 1 : 0) && b >= a), "no row is split or lost");
+  const wide = plan(Array(30).fill(96), rowH.slice(0, 10), W, H, true); ok(wide.scale < 0.3 && wide.cols.length === 1, "fit to 1 page wide scales a wide sheet: " + wide.scale.toFixed(2));
+  const wide2 = plan(Array(30).fill(96), rowH.slice(0, 10), W, H, false); ok(wide2.scale === 1 && wide2.cols.length > 1, "without fit it breaks across pages: " + wide2.cols.length + " pages wide");
+  ok(wide2.pages[1].row === 1 || wide2.pages[1].col === 1, "pages go down first, then across");
+  const rep = plan(colW, rowH, W, H, true, 1); ok(rep.rows[1][0] === rep.rows[0][1] + 1 && rep.rows[1][1] - rep.rows[1][0] + 1 === per - 1, "repeat header leaves room on later pages: " + (rep.rows[1][1] - rep.rows[1][0] + 1) + " rows");
+  ok(bands([500], 100).length === 1, "an item taller than a page gets its own page"); ok(bands([], 100).length === 0, "empty");
+  const L = plan(colW, rowH, A4[1] - m.l - m.r, A4[0] - m.t - m.b, true); ok(L.rows.length > p.rows.length, "landscape has more pages for a tall sheet");
+}
+// ---- borders, tab colour, vertical alignment, link, autofilter survive .xlsx
+{
+  const bk = new Book(); const sh = bk.sh; ["a", "b", "c"].forEach((v, c) => bk.setRaw(sh, 0, c, v)); bk.setRaw(sh, 1, 0, "x");
+  M.applyBorders(sh, { r1: 0, c1: 0, r2: 1, c2: 2 }, "all", "dashed", "#C23B3B"); M.applyBorders(sh, { r1: 0, c1: 0, r2: 1, c2: 2 }, "thickOutside");
+  bk.patch(sh, { r1: 1, c1: 0, r2: 1, c2: 0 }, { v: "top", lk: "https://example.com" }); bk.patch(sh, { r1: 0, c1: 1, r2: 0, c2: 1 }, { v: "middle" }); bk.patch(sh, { r1: 0, c1: 2, r2: 0, c2: 2 }, { v: "bottom" });
+  sh.tabColor = "#2F6FDE"; sh.af = { r1: 0, c1: 0, r2: 1, c2: 2, cols: {} };
+  const bytes = await exportXlsx(bk); const b2 = new Book(); await importInto(b2, bytes.buffer, "t.xlsx"); const t = b2.sheets[0];
+  ok(t.styles.get("0,0")?.bd?.t?.s === "thick" && t.styles.get("0,0")?.bd?.l?.s === "thick", "thick outside border kept");
+  ok(t.styles.get("0,1")?.bd?.b?.s === "dashed" && t.styles.get("0,1")?.bd?.b?.c === "#C23B3B", "dashed red inside border kept: " + JSON.stringify(t.styles.get("0,1")?.bd?.b));
+  ok(t.styles.get("1,0")?.v === "top" && t.styles.get("0,1")?.v === "middle" && t.styles.get("0,2")?.v === "bottom", "vertical alignment kept: " + ["1,0", "0,1", "0,2"].map((k) => t.styles.get(k)?.v));
+  ok(t.styles.get("1,0")?.lk === "https://example.com" && b2.cell(t, 1, 0).text === "x", "hyperlink kept");
+  ok(t.tabColor === "#2F6FDE", "tab colour kept: " + t.tabColor);
+  ok(t.af && t.af.r1 === 0 && t.af.c2 === 2 && t.af.r2 === 1, "autoFilter kept: " + JSON.stringify(t.af));
+  const snap = bk.snapshot(); const b3 = new Book(); b3.restore(snap); ok(b3.sheets[0].tabColor === "#2F6FDE" && b3.sheets[0].af?.r2 === 1 && b3.sheets[0].styles.get("0,1")?.bd?.b?.s === "dashed", "snapshot keeps tab colour, filter, borders");
+  const old = JSON.parse(bk.snapshot()); old.sheets[0].styles = [["0,0", { bt: true, bl: true }]]; const b4 = new Book(); b4.restore(JSON.stringify(old)); ok(b4.sheets[0].styles.get("0,0")?.bd?.t?.s === "thin", "old autosave (bt/bl flags) upgrades to the new border model");
+}
 console.log(fail ? `\n${fail} FAILED` : "\nAll passed"); process.exit(fail ? 1 : 0);

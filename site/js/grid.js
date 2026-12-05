@@ -1,11 +1,11 @@
-import { DEF_COL, DEF_ROW, norm, rngName, addrName } from "./model.js";
+import { DEF_COL, DEF_ROW, norm, rngName, addrName, afActive } from "./model.js";
 import { MAX_ROWS, MAX_COLS } from "./config.js";
 const HW = 46, HH = 28;
 const PAL = {
     light: { bg: "#FFFFFF", grid: "#E4E7F0", hbg: "#F5F6FA", htx: "#6B7186", hsel: "#E7E5FF", text: "#1E2438", sel: "rgba(85,70,255,.10)", hline: "#D5D9E6" },
     dark: { bg: "#0B1020", grid: "#1A2036", hbg: "#0B1020", htx: "#9AA0B4", hsel: "#2B2A6B", text: "#F5F6FA", sel: "rgba(85,70,255,.22)", hline: "#1E2438" },
 };
-const IRIS = "#5546FF";
+const IRIS = "#5546FF", FILTER_BLUE = "#2F6FDE";
 export class Grid {
     book;
     cb;
@@ -40,6 +40,7 @@ export class Grid {
     pal = PAL.light;
     editing = false;
     editCell = { r: 0, c: 0 };
+    editMode = "edit";
     ants = null;
     drag = null;
     raf = 0;
@@ -83,7 +84,7 @@ export class Grid {
         this.scroller.addEventListener("keydown", (e) => this.keydown(e));
         this.editor.addEventListener("keydown", (e) => this.editKey(e));
         this.editor.addEventListener("input", () => { this.endPoint(); this.autoSizeEditor(); this.cb.editInput(this.editor.value); this.cb.textChanged?.(this.editor); });
-        this.editor.addEventListener("pointerdown", () => this.endPoint());
+        this.editor.addEventListener("pointerdown", () => { this.endPoint(); this.setMode("edit"); });
         this.editor.addEventListener("blur", () => { if (this.editing && !this.keepEdit)
             this.endEdit(true, 0, 0); });
         this.handle.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); this.handle.setPointerCapture(e.pointerId); this.drag = { kind: "sel" }; });
@@ -250,6 +251,7 @@ export class Grid {
             ctx.rect(x0, y0, x1 - x0, y1 - y0);
             ctx.clip();
             this.paintCells(ra, rb, ca, cb);
+            this.paintFilterArrows(ra, rb, ca, cb);
             ctx.restore();
         }
         if (fcN || frN) {
@@ -301,7 +303,8 @@ export class Grid {
                 ctx.fillStyle = p.hsel;
                 ctx.fillRect(0, y, HW, h);
             }
-            ctx.fillStyle = on ? (this.dark ? "#F5F6FA" : IRIS) : p.htx;
+            const af = this.sh.af, filt = afActive(this.sh) && af && r >= af.r1 && r <= af.r2;
+            ctx.fillStyle = filt ? FILTER_BLUE : on ? (this.dark ? "#F5F6FA" : IRIS) : p.htx;
             ctx.fillText(String(r + 1), HW / 2, y + h / 2 + 1);
             ctx.fillStyle = p.hline;
             ctx.fillRect(0, y + h - 1, HW, 1);
@@ -382,7 +385,7 @@ export class Grid {
                 const g = m ?? { r1: r, c1: c, r2: r, c2: c };
                 const st = sh.styles.get(r + "," + c);
                 const R = this.rectOf(g);
-                this.paintBorders(R, st);
+                this.paintBorders(R, m ? this.mergedBorders(m) : st?.bd);
                 if (this.editing && this.editCell.r === r && this.editCell.c === c)
                     continue;
                 let cell = book.cell(sh, r, c);
@@ -397,36 +400,99 @@ export class Grid {
             }
         }
     }
-    paintBorders(R, st) {
-        if (!st || !(st.bt || st.bb || st.bl || st.br))
+    paintBorders(R, bd) {
+        if (!bd)
+            return;
+        const ctx = this.ctx, dflt = this.dark ? "#C9CEDD" : "#1E2438";
+        const x0 = Math.round(R.x) - 0.5, x1 = Math.round(R.x + R.w) - 0.5, y0 = Math.round(R.y) - 0.5, y1 = Math.round(R.y + R.h) - 0.5;
+        const line = (e, ax, ay, bx, by) => {
+            if (!e)
+                return;
+            ctx.strokeStyle = e.c ?? dflt;
+            ctx.setLineDash(e.s === "dashed" ? [4, 3] : e.s === "dotted" ? [1.5, 2] : []);
+            const w = e.s === "medium" ? 2 : e.s === "thick" ? 3 : 1, vert = ax === bx;
+            const off = (d) => (vert ? [ax + d, ay, bx + d, by] : [ax, ay + d, bx, by + d]);
+            const seg = (d, lw) => { ctx.lineWidth = lw; const [a1, a2, b1, b2] = off(d); ctx.beginPath(); ctx.moveTo(a1, a2); ctx.lineTo(b1, b2); ctx.stroke(); };
+            if (e.s === "double") {
+                seg(-1, 1);
+                seg(1, 1);
+            }
+            else
+                seg(0, w);
+        };
+        ctx.save();
+        line(bd.t, x0, y0, x1, y0);
+        line(bd.b, x0, y1, x1, y1);
+        line(bd.l, x0, y0, x0, y1);
+        line(bd.r, x1, y0, x1, y1);
+        ctx.restore();
+    }
+    mergedBorders(m) {
+        const at = (r, c) => this.sh.styles.get(r + "," + c)?.bd;
+        const o = {};
+        for (let c = m.c1; c <= m.c2 && !o.t; c++)
+            o.t = at(m.r1, c)?.t;
+        for (let c = m.c1; c <= m.c2 && !o.b; c++)
+            o.b = at(m.r2, c)?.b;
+        for (let r = m.r1; r <= m.r2 && !o.l; r++)
+            o.l = at(r, m.c1)?.l;
+        for (let r = m.r1; r <= m.r2 && !o.r; r++)
+            o.r = at(r, m.c2)?.r;
+        return o.t || o.b || o.l || o.r ? o : undefined;
+    }
+    afArrow(r, c) {
+        const af = this.sh.af;
+        if (!af || r !== af.r1 || c < af.c1 || c > af.c2)
+            return null;
+        const w = this.cw(c), h = this.rh(r), s = Math.min(18, Math.max(12, h - 6), w - 4);
+        if (s < 10 || h <= 0)
+            return null;
+        return { x: this.cx(c) + w - s - 2, y: this.ry(r) + h - s - 2, s };
+    }
+    paintFilterArrows(ra, rb, ca, cb) {
+        const af = this.sh.af;
+        if (!af || af.r1 < ra || af.r1 > rb)
             return;
         const ctx = this.ctx;
-        ctx.strokeStyle = this.dark ? "#C9CEDD" : "#1E2438";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        const x0 = Math.round(R.x) - 0.5, x1 = Math.round(R.x + R.w) - 0.5, y0 = Math.round(R.y) - 0.5, y1 = Math.round(R.y + R.h) - 0.5;
-        if (st.bt) {
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x1, y0);
+        for (let c = Math.max(ca, af.c1); c <= Math.min(cb, af.c2); c++) {
+            const a = this.afArrow(af.r1, c);
+            if (!a)
+                continue;
+            const on = !!af.cols[c];
+            ctx.fillStyle = this.pal.bg;
+            ctx.strokeStyle = on ? IRIS : this.pal.hline;
+            ctx.lineWidth = 1;
+            ctx.fillRect(a.x, a.y, a.s, a.s);
+            ctx.strokeRect(a.x + 0.5, a.y + 0.5, a.s - 1, a.s - 1);
+            const cx = a.x + a.s / 2, cy = a.y + a.s / 2, u = a.s / 18;
+            ctx.beginPath();
+            if (on) {
+                ctx.fillStyle = IRIS;
+                ctx.moveTo(cx - 5 * u, cy - 4 * u);
+                ctx.lineTo(cx + 5 * u, cy - 4 * u);
+                ctx.lineTo(cx + 1 * u, cy + 0.5 * u);
+                ctx.lineTo(cx + 1 * u, cy + 5 * u);
+                ctx.lineTo(cx - 1 * u, cy + 3.5 * u);
+                ctx.lineTo(cx - 1 * u, cy + 0.5 * u);
+                ctx.closePath();
+                ctx.fill();
+            }
+            else {
+                ctx.strokeStyle = this.pal.htx;
+                ctx.lineWidth = 1.5;
+                ctx.moveTo(cx - 3.5 * u, cy - 1.5 * u);
+                ctx.lineTo(cx, cy + 2 * u);
+                ctx.lineTo(cx + 3.5 * u, cy - 1.5 * u);
+                ctx.stroke();
+            }
         }
-        if (st.bb) {
-            ctx.moveTo(x0, y1);
-            ctx.lineTo(x1, y1);
-        }
-        if (st.bl) {
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x0, y1);
-        }
-        if (st.br) {
-            ctx.moveTo(x1, y0);
-            ctx.lineTo(x1, y1);
-        }
-        ctx.stroke();
     }
     paintText(r, c, g, R, cell, st) {
         const ctx = this.ctx, z = this.zoom, pad = 6 * z;
         ctx.font = this.font(st);
         let color = this.colorFix(st?.color, false) ?? this.pal.text;
+        if (st?.lk)
+            color = FILTER_BLUE;
         if (cell.err)
             color = this.dark ? "#FF8A8A" : "#C23B3B";
         if (cell.color)
@@ -489,11 +555,12 @@ export class Grid {
         ctx.restore();
     }
     deco(st, tx, y, w, h, size) {
-        if (!st?.u && !st?.s)
+        if (!st?.u && !st?.s && !st?.lk)
             return;
         const ctx = this.ctx;
         const x0 = h === "left" ? tx : h === "right" ? tx - w : tx - w / 2;
-        ctx.fillRect(x0, y + 2, w, 1);
+        if (st.u || st.lk)
+            ctx.fillRect(x0, y + 2, w, 1);
         if (st.s)
             ctx.fillRect(x0, y - size * 0.3, w, 1);
     }
@@ -723,6 +790,19 @@ export class Grid {
         const r = this.hitRow(y), c = this.hitCol(x);
         if (r < 0 || c < 0)
             return;
+        const ar = this.afArrow(r, c);
+        if (ar && x >= ar.x - 3 && x <= ar.x + ar.s + 3 && y >= ar.y - 3 && y <= ar.y + ar.s + 3) {
+            e.preventDefault();
+            const hb = this.host.getBoundingClientRect();
+            this.cb.filterMenu?.(c, new DOMRect(hb.left + ar.x, hb.top + ar.y, ar.s, ar.s));
+            return;
+        }
+        const lk = this.sh.styles.get(r + "," + c)?.lk;
+        if (lk && (e.metaKey || e.ctrlKey) && this.cb.openLink) {
+            e.preventDefault();
+            this.cb.openLink(lk);
+            return;
+        }
         if (e.pointerType !== "touch")
             this.scroller.setPointerCapture(e.pointerId);
         this.drag = { kind: "sel" };
@@ -915,6 +995,13 @@ export class Grid {
             }
             this.select(r, c, e.shiftKey);
         };
+        if (e.altKey && e.key === "ArrowDown" && this.sh.af && this.ar === this.sh.af.r1 && this.ac >= this.sh.af.c1 && this.ac <= this.sh.af.c2) {
+            e.preventDefault();
+            const a = this.afArrow(this.ar, this.ac), hb = this.host.getBoundingClientRect();
+            if (a)
+                this.cb.filterMenu?.(this.ac, new DOMRect(hb.left + a.x, hb.top + a.y, a.s, a.s));
+            return;
+        }
         switch (e.key) {
             case "ArrowUp": return mv(-1, 0);
             case "ArrowDown": return mv(1, 0);
@@ -964,8 +1051,9 @@ export class Grid {
             this.startEdit(e.key);
         }
     }
-    startEdit(initial, focusEditor = true) {
+    startEdit(initial, focusEditor = true, mode) {
         const r = this.ar, c = this.ac;
+        this.editMode = mode ?? (initial === undefined ? "edit" : "enter");
         const m = this.book.mergeAt(this.sh, r, c);
         const base = m ? { r: m.r1, c: m.c1 } : { r, c };
         this.editCell = base;
@@ -1032,6 +1120,10 @@ export class Grid {
         this.mirror.style.whiteSpace = this.book.style(this.sh, this.editCell.r, this.editCell.c)?.wrap ? "pre-wrap" : "pre";
         this.mirror.hidden = ed.hidden;
     }
+    setMode(m) { if (this.editing && this.editMode !== m) {
+        this.editMode = m;
+        this.cb.editing(true);
+    } }
     hideEditorPos() { if (this.editing)
         this.placeEditor(); }
     setEditorText(t) { if (this.editing) {
@@ -1102,7 +1194,7 @@ export class Grid {
     }
     pointKey(e) {
         const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
-        if (!d || e.altKey || e.ctrlKey || e.metaKey || this.altInput === document.activeElement || !this.canPoint())
+        if (!d || this.editMode !== "enter" || e.altKey || e.ctrlKey || e.metaKey || this.altInput === document.activeElement || !this.canPoint())
             return false;
         e.preventDefault();
         if (!this.pointCur) {
@@ -1148,6 +1240,19 @@ export class Grid {
     editKey(e) {
         if (this.pointKey(e))
             return;
+        if (e.key === "F2") {
+            e.preventDefault();
+            this.setMode(this.editMode === "enter" ? "edit" : "enter");
+            return;
+        }
+        if (this.editMode === "enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+            const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+            if (d) {
+                e.preventDefault();
+                this.endEdit(true, d[0], d[1]);
+                return;
+            }
+        }
         if ((e.ctrlKey || e.metaKey) && e.code === "Semicolon") {
             e.preventDefault();
             const d = new Date(), p2 = (n) => String(n).padStart(2, "0");

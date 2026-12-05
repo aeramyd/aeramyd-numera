@@ -1,4 +1,5 @@
 import { formatValue, isDateFormat } from "./numfmt.js";
+import { parseDateInput, deviceDateOrder } from "./dates.js";
 export const DEF_COL = 96, DEF_ROW = 26;
 export const colName = (c) => { let s = ""; c++; while (c > 0) {
     const m = (c - 1) % 26;
@@ -25,7 +26,7 @@ export function parseRange(s) {
 }
 export const norm = (a) => ({ r1: Math.min(a.r1, a.r2), c1: Math.min(a.c1, a.c2), r2: Math.max(a.r1, a.r2), c2: Math.max(a.c1, a.c2) });
 export function newMeta(id, name) {
-    return { id, name, styles: new Map(), merges: [], colW: {}, rowH: {}, hidden: new Set(), freezeR: 0, freezeC: 0, filter: null };
+    return { id, name, styles: new Map(), merges: [], colW: {}, rowH: {}, hidden: new Set(), freezeR: 0, freezeC: 0, af: null, afh: new Set() };
 }
 const HF_CONFIG = { licenseKey: "gpl-v3", useColumnIndex: false, maxRows: 100000, maxColumns: 1000, dateFormats: ["MM/DD/YYYY", "MM/DD/YY", "YYYY-MM-DD", "D MMM YYYY"], timeFormats: ["hh:mm", "hh:mm:ss.sss"] };
 export function errCode(v) {
@@ -105,10 +106,20 @@ export class Book {
             return "This formula has an extra closing parenthesis. Fix it, or press Esc to cancel.";
         return "This formula is not complete or has a typo. Fix it, or press Esc to cancel.";
     }
+    dateOrder = deviceDateOrder();
+    textFormat(sh, k) { return sh.styles.get(k)?.fmt === "@"; }
     setRaw(sh, r, c, text) {
         const a = { sheet: sh.id, row: r, col: c };
-        this.hf.setCellContents(a, text === "" ? null : text);
         const k = r + "," + c;
+        const dt = text !== "" && !this.textFormat(sh, k) ? parseDateInput(text, this.dateOrder) : null;
+        if (dt) {
+            this.hf.setCellContents(a, dt.serial);
+            const st = sh.styles.get(k);
+            if (!st?.fmt || !isDateFormat(st.fmt))
+                sh.styles.set(k, { ...(st || {}), fmt: dt.fmt });
+            return;
+        }
+        this.hf.setCellContents(a, text === "" ? null : text);
         if (text !== "" && !text.startsWith("=")) {
             const t = this.hf.getCellValueDetailedType(a);
             const st = sh.styles.get(k);
@@ -206,6 +217,11 @@ export class Book {
         m.rowH = { ...s.rowH };
         m.freezeR = s.freezeR;
         m.freezeC = s.freezeC;
+        m.hidden = new Set(s.hidden);
+        m.afh = new Set(s.afh);
+        m.af = s.af ? JSON.parse(JSON.stringify(s.af)) : null;
+        m.tabColor = s.tabColor;
+        m.printArea = s.printArea ? { ...s.printArea } : null;
         this.sheets.splice(i + 1, 0, m);
         this.active = i + 1;
     }
@@ -216,7 +232,7 @@ export class Book {
             name: this.name, active: this.active,
             sheets: this.sheets.map((s) => ({
                 name: s.name, cells: this.hf.getSheetSerialized(s.id), styles: [...s.styles], merges: s.merges, colW: s.colW, rowH: s.rowH,
-                hidden: [...s.hidden], fr: s.freezeR, fc: s.freezeC, filter: s.filter ?? null,
+                hidden: [...s.hidden], fr: s.freezeR, fc: s.freezeC, af: s.af, afh: [...s.afh], tc: s.tabColor ?? null, pa: s.printArea ?? null,
             })),
         });
     }
@@ -228,19 +244,208 @@ export class Book {
         this.hf = HyperFormula.buildFromSheets(sheetsData, HF_CONFIG);
         this.sheets = d.sheets.map((s) => {
             const m = newMeta(this.hf.getSheetId(s.name), s.name);
-            m.styles = new Map(s.styles);
+            m.styles = new Map(s.styles.map(([k, v]) => [k, upgradeStyle(v)]));
             m.merges = s.merges;
             m.colW = s.colW;
             m.rowH = s.rowH;
             m.hidden = new Set(s.hidden);
             m.freezeR = s.fr;
             m.freezeC = s.fc;
-            m.filter = s.filter;
+            m.af = s.af ?? null;
+            m.afh = new Set(s.afh ?? []);
+            m.tabColor = s.tc ?? undefined;
+            m.printArea = s.pa ?? null;
             return m;
         });
         this.name = d.name;
         this.active = Math.min(d.active ?? 0, this.sheets.length - 1);
     }
+}
+export function upgradeStyle(st) {
+    if (st && (st.bt || st.bb || st.bl || st.br)) {
+        const e = { s: "thin" };
+        st.bd = { ...(st.bd || {}), ...(st.bt ? { t: e } : {}), ...(st.bb ? { b: e } : {}), ...(st.bl ? { l: e } : {}), ...(st.br ? { r: e } : {}) };
+    }
+    if (st) {
+        delete st.bt;
+        delete st.bb;
+        delete st.bl;
+        delete st.br;
+    }
+    return st;
+}
+const OPP = { t: "b", b: "t", l: "r", r: "l" };
+const NEXT = { t: [-1, 0], b: [1, 0], l: [0, -1], r: [0, 1] };
+export function setEdge(sh, r, c, side, edge) {
+    const put = (rr, cc, sd) => {
+        if (rr < 0 || cc < 0)
+            return;
+        const k = rr + "," + cc, st = { ...(sh.styles.get(k) || {}) }, bd = { ...(st.bd || {}) };
+        if (edge)
+            bd[sd] = { ...edge };
+        else
+            delete bd[sd];
+        if (Object.keys(bd).length)
+            st.bd = bd;
+        else
+            delete st.bd;
+        if (Object.keys(st).length)
+            sh.styles.set(k, st);
+        else
+            sh.styles.delete(k);
+    };
+    put(r, c, side);
+    put(r + NEXT[side][0], c + NEXT[side][1], OPP[side]);
+}
+export function applyBorders(sh, g, kind, line = "thin", color) {
+    const E = (s = line) => (color ? { s, c: color } : { s });
+    const edge = (r, c, side, e) => setEdge(sh, r, c, side, e);
+    const top = (e) => { for (let c = g.c1; c <= g.c2; c++)
+        edge(g.r1, c, "t", e); };
+    const bottom = (e) => { for (let c = g.c1; c <= g.c2; c++)
+        edge(g.r2, c, "b", e); };
+    const left = (e) => { for (let r = g.r1; r <= g.r2; r++)
+        edge(r, g.c1, "l", e); };
+    const right = (e) => { for (let r = g.r1; r <= g.r2; r++)
+        edge(r, g.c2, "r", e); };
+    const inV = (e) => { for (let r = g.r1; r <= g.r2; r++)
+        for (let c = g.c1; c < g.c2; c++)
+            edge(r, c, "r", e); };
+    const inH = (e) => { for (let r = g.r1; r < g.r2; r++)
+        for (let c = g.c1; c <= g.c2; c++)
+            edge(r, c, "b", e); };
+    switch (kind) {
+        case "all":
+            top(E());
+            bottom(E());
+            left(E());
+            right(E());
+            inV(E());
+            inH(E());
+            break;
+        case "outside":
+            top(E());
+            bottom(E());
+            left(E());
+            right(E());
+            break;
+        case "thickOutside":
+            top(E("thick"));
+            bottom(E("thick"));
+            left(E("thick"));
+            right(E("thick"));
+            break;
+        case "inside":
+            inV(E());
+            inH(E());
+            break;
+        case "insideH":
+            inH(E());
+            break;
+        case "insideV":
+            inV(E());
+            break;
+        case "top":
+            top(E());
+            break;
+        case "bottom":
+            bottom(E());
+            break;
+        case "left":
+            left(E());
+            break;
+        case "right":
+            right(E());
+            break;
+        case "clear":
+            for (let r = g.r1; r <= g.r2; r++)
+                for (let c = g.c1; c <= g.c2; c++)
+                    for (const sd of ["t", "b", "l", "r"])
+                        edge(r, c, sd, undefined);
+            break;
+    }
+}
+export const FILTER_OPS = {
+    text: [["contains", "Contains"], ["notcontains", "Does not contain"], ["begins", "Begins with"], ["ends", "Ends with"], ["eq", "Equals"], ["ne", "Does not equal"]],
+    number: [["eq", "Equals"], ["ne", "Does not equal"], ["gt", "Greater than"], ["ge", "Greater than or equal to"], ["lt", "Less than"], ["le", "Less than or equal to"], ["between", "Between"]],
+    date: [["eq", "Equals"], ["ne", "Is not"], ["gt", "After"], ["ge", "On or after"], ["lt", "Before"], ["le", "On or before"], ["between", "Between"]],
+};
+const asNum = (s) => { const d = parseDateInput(s); if (d)
+    return d.serial; const n = Number(s.replace(/[,\s]/g, "")); return s.trim() !== "" && isFinite(n) ? n : null; };
+export function passes(cf, text, value) {
+    if (cf.vals && !cf.vals.includes(text))
+        return false;
+    const k = cf.cond;
+    if (!k)
+        return true;
+    const textOp = k.op === "contains" || k.op === "notcontains" || k.op === "begins" || k.op === "ends", a = asNum(k.a);
+    if (!textOp && typeof value === "number" && a !== null) {
+        const bb = k.b !== undefined ? asNum(k.b) : null;
+        switch (k.op) {
+            case "eq": return value === a;
+            case "ne": return value !== a;
+            case "gt": return value > a;
+            case "ge": return value >= a;
+            case "lt": return value < a;
+            case "le": return value <= a;
+            case "between": return bb === null ? true : value >= Math.min(a, bb) && value <= Math.max(a, bb);
+        }
+    }
+    if (!textOp && k.op !== "eq" && k.op !== "ne")
+        return false;
+    const t = text.toLowerCase(), q = k.a.toLowerCase();
+    switch (k.op) {
+        case "contains": return t.includes(q);
+        case "notcontains": return !t.includes(q);
+        case "begins": return t.startsWith(q);
+        case "ends": return t.endsWith(q);
+        case "eq": return t === q;
+        default: return t !== q;
+    }
+}
+export const afActive = (sh) => !!sh.af && Object.keys(sh.af.cols).length > 0;
+export function afApply(b, sh) {
+    for (const r of sh.afh)
+        sh.hidden.delete(r);
+    sh.afh.clear();
+    const af = sh.af;
+    if (!af)
+        return;
+    const cols = Object.entries(af.cols).map(([c, f]) => [+c, f]);
+    if (!cols.length)
+        return;
+    for (let r = af.r1 + 1; r <= af.r2; r++) {
+        if (cols.every(([c, f]) => passes(f, b.cell(sh, r, c).text, b.value(sh.id, r, c))))
+            continue;
+        if (!sh.hidden.has(r)) {
+            sh.hidden.add(r);
+            sh.afh.add(r);
+        }
+    }
+}
+export function afClear(sh) { for (const r of sh.afh)
+    sh.hidden.delete(r); sh.afh.clear(); sh.af = null; }
+export function colKind(b, sh, c, r1, r2) {
+    let n = 0, t = 0, d = 0;
+    for (let r = r1; r <= r2; r++) {
+        const v = b.value(sh.id, r, c);
+        if (typeof v === "number") {
+            n++;
+            const f = sh.styles.get(r + "," + c)?.fmt;
+            if (f && isDateFormat(f))
+                d++;
+        }
+        else if (typeof v === "string" && v !== "")
+            t++;
+    }
+    return d && d >= n / 2 ? "date" : n > t ? "number" : "text";
+}
+function spanAfter(lo, hi, at, n) {
+    if (n > 0)
+        return [lo >= at ? lo + n : lo, hi >= at ? hi + n : hi];
+    const e = at - n, keep = (i) => (i < at ? i : i >= e ? i + n : null);
+    const a = keep(lo) ?? (lo >= at && lo < e ? at : null), b = keep(hi) ?? (hi >= at && hi < e ? at - 1 : null);
+    return a === null || b === null || b < a ? null : [a, b];
 }
 export function shiftMeta(sh, axis, at, n) {
     const mapIdx = (i) => (i < at ? i : n > 0 ? i + n : i < at - n ? null : i + n);
@@ -262,10 +467,35 @@ export function shiftMeta(sh, axis, at, n) {
     }
     if (axis === "row") {
         sh.rowH = ns;
-        sh.hidden = new Set([...sh.hidden].map(mapIdx).filter((x) => x !== null));
+        const mp = (set) => new Set([...set].map(mapIdx).filter((x) => x !== null));
+        sh.hidden = mp(sh.hidden);
+        sh.afh = mp(sh.afh);
     }
     else
         sh.colW = ns;
+    if (sh.af) {
+        const af = sh.af, lo = axis === "row" ? af.r1 : af.c1, hi = axis === "row" ? af.r2 : af.c2;
+        const sp = spanAfter(lo, hi, at, n);
+        if (!sp)
+            sh.af = null;
+        else {
+            if (axis === "row") {
+                af.r1 = sp[0];
+                af.r2 = sp[1];
+            }
+            else {
+                af.c1 = sp[0];
+                af.c2 = sp[1];
+                const nc = {};
+                for (const [k, v] of Object.entries(af.cols)) {
+                    const a = mapIdx(+k);
+                    if (a !== null)
+                        nc[a] = v;
+                }
+                af.cols = nc;
+            }
+        }
+    }
     const ms = [];
     for (const m of sh.merges) {
         const lo = axis === "row" ? m.r1 : m.c1, hi = axis === "row" ? m.r2 : m.c2;

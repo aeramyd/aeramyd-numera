@@ -34,14 +34,15 @@ export const SHORTCUTS: Sc[] = [
   S("today", "Edit", "Insert today's date", ["Mod+;"], "edit"),
   S("now", "Edit", "Insert the current time", ["Mod+Shift+;"], "edit"),
 
-  S("copy", "Clipboard and history", "Copy", ["Mod+C"], "info"), S("cut", "Clipboard and history", "Cut", ["Mod+X"], "info"), S("paste", "Clipboard and history", "Paste", ["Mod+V"], "info"),
+  S("copy", "Clipboard and history", "Copy", ["Mod+C"]), S("cut", "Clipboard and history", "Cut", ["Mod+X"]), S("paste", "Clipboard and history", "Paste", ["Mod+V"]),
   S("paste-special", "Clipboard and history", "Paste special", ["Mod+Alt+V"]),
   S("undo", "Clipboard and history", "Undo", ["Mod+Z"], "global"), S("redo", "Clipboard and history", "Redo", ["Mod+Y", "Mod+Shift+Z"], "global"),
 
   S("bold", "Format", "Bold", ["Mod+B"]), S("italic", "Format", "Italic", ["Mod+I"]), S("underline", "Format", "Underline", ["Mod+U"]),
   S("strike", "Format", "Strikethrough", ["Mod+5"]),
-  S("fmt-number", "Format", "Number format", ["Mod+Shift+1"]), S("fmt-currency", "Format", "Currency format", ["Mod+Shift+4"]), S("fmt-percent", "Format", "Percent format", ["Mod+Shift+5"]),
-  S("props", "Format", "Open the Properties sidebar", ["Mod+1"], "global"),
+  S("fmt-general", "Format", "General format", ["Mod+Shift+`"]), S("fmt-number", "Format", "Number format", ["Mod+Shift+1"]), S("fmt-time", "Format", "Time format", ["Mod+Shift+2"]), S("fmt-date", "Format", "Date format", ["Mod+Shift+3"]),
+  S("fmt-currency", "Format", "Currency format", ["Mod+Shift+4"]), S("fmt-percent", "Format", "Percent format", ["Mod+Shift+5"]), S("fmt-sci", "Format", "Scientific format", ["Mod+Shift+6"]),
+  S("props", "Format", "Format cells (Properties sidebar)", ["Mod+1"], "global"),
 
   S("f4", "Formulas", "Cycle absolute and relative references while editing", ["F4"], "info"),
   S("autosum", "Formulas", "AutoSum", ["Alt+=", "Mod+Shift+T"]),
@@ -59,7 +60,7 @@ export const SHORTCUTS: Sc[] = [
   S("sheet-next", "Sheets", "Next sheet", ["Mod+PageDown", "Alt+PageDown"], "global", RES), S("sheet-prev", "Sheets", "Previous sheet", ["Mod+PageUp", "Alt+PageUp"], "global", RES),
   S("sheet-new", "Sheets", "New sheet", ["Shift+F11"], "global"),
 
-  S("link", "More", "Hyperlink (not supported yet)", ["Mod+K"], "global"),
+  S("link", "More", "Insert or edit a hyperlink", ["Mod+K"], "global"), S("filter", "Data", "Turn the filter on or off", ["Mod+Shift+L"]),
   S("palette", "More", "Search commands", ["Mod+Shift+P"], "global"),
   S("shortcuts", "More", "Keyboard shortcuts", ["Mod+/"], "global"),
 ];
@@ -88,6 +89,6 @@ export function matches(e: KeyboardEvent, combo: string): boolean {
 }
 
 /** Display text for a combo on this platform. */
-export function fmt(combo: string): string { return combo.replace(/Mod\+?/, isApple ? "Cmd+" : "Ctrl+").replace(/\+\+$/, "++").replace("Arrow", "").replace("Escape", "Esc").replace("Backspace", "Backspace"); }
+export function fmt(combo: string): string { return combo.replace(/Mod\+?/, isApple ? "Cmd+" : "Ctrl+").replace("Alt+", isApple ? "Option+" : "Alt+").replace(/\+\+$/, "++").replace("Arrow", "").replace("Escape", "Esc").replace("Backspace", "Backspace"); }
 export const keyOf = (id: string): string | undefined => { const s = SHORTCUTS.find((x) => x.id === id); return s ? fmt(s.keys[0].split(" / ")[0]).replace(/\+(Up|Down|Left|Right)$/, "+$1") : undefined; };
 export const byId = (id: string) => SHORTCUTS.find((x) => x.id === id)!;

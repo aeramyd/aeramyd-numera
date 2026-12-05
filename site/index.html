@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Æramyd Numera</title>
 <meta name="description" content="A free spreadsheet that opens and saves .xlsx. Works offline. No accounts, no ads. An app by Æramyd.">
-<meta name="theme-color" content="#FFFFFF">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B1020">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="mobile-web-app-capable" content="yes">
@@ -13,6 +14,7 @@
 <meta property="og:title" content="Æramyd Numera">
 <meta property="og:description" content="A free spreadsheet that opens and saves .xlsx. Works offline.">
 <meta property="og:image" content="icons/og.png">
+<script>try{var t=localStorage.getItem("numera.theme");document.documentElement.dataset.theme=t==="dark"||(t!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light"}catch(e){}</script>
 <link rel="icon" href="favicon.ico" sizes="48x48">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -24,9 +26,10 @@
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
-<div id="app" data-version="1.1.4">
+<div class="remove-blur" aria-hidden="true"></div>
+<div id="app" data-version="1.1.5">
   <header class="top">
-    <img class="logo" src="icons/aeramyd-numera-mark-for-light-backgrounds.svg" alt="Æramyd Numera" width="30" height="30" id="logo">
+    <img class="logo" src="icons/aeramyd-numera-mark-for-light-backgrounds.svg" alt="Æramyd Numera" width="24" height="24" id="logo">
     <span class="brand">Numera</span>
     <nav id="menubar" class="menubar" aria-label="Menu"></nav>
     <input id="docname" class="docname" value="Untitled.xlsx" aria-label="File name" spellcheck="false" autocomplete="off">
@@ -36,9 +39,15 @@
     <button id="coffee" class="coffee" type="button" aria-label="Buy me a coffee" aria-haspopup="dialog" aria-expanded="false"></button>
   </header>
   <div id="coffee-card" class="coffee-card" role="dialog" aria-label="Support Æramyd Numera" hidden>
-    <p>Did you find this app useful? Grab me a coffee :)</p>
-    <a id="coffee-buy" class="btn primary" href="https://paypal.me/aeramyd" target="_blank" rel="noopener">Buy me a coffee</a>
-    <button id="coffee-done" class="linkbtn" type="button">I already donated</button>
+    <div id="coffee-main" class="coffee-pane">
+      <p>Did you find this app useful? Grab me a coffee :)</p>
+      <a id="coffee-buy" class="btn primary" href="https://paypal.me/aeramyd" target="_blank" rel="noopener">Buy me a coffee</a>
+      <button id="coffee-done" class="linkbtn" type="button">I already donated</button>
+    </div>
+    <div id="coffee-confirm" class="coffee-pane" hidden>
+      <p>Hide the coffee button on this device?</p>
+      <div class="row2"><button id="coffee-hide" class="btn" type="button">Hide</button><button id="coffee-keep" class="btn primary" type="button">Keep</button></div>
+    </div>
   </div>
   <div id="toolbar" class="toolbar" role="toolbar" aria-label="Formatting"></div>
   <div class="fbar">
@@ -61,6 +70,7 @@
   <div id="menu-layer"></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </div>
+<div id="print-root" aria-hidden="true"></div>
 <noscript>Æramyd Numera needs JavaScript.</noscript>
 </body>
 </html>

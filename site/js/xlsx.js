@@ -1,4 +1,4 @@
-import { errCode, newMeta, DEF_COL, DEF_ROW } from "./model.js";
+import { errCode, newMeta, colName, colIndex, DEF_COL, DEF_ROW } from "./model.js";
 const THEME = ["FFFFFF", "000000", "E7E6E6", "44546A", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"];
 function tint(hex, t) {
     const ch = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -15,6 +15,10 @@ function color(c) {
     return undefined;
 }
 const argb = (hex) => ({ argb: "FF" + hex.replace("#", "").toUpperCase() });
+const LINES = { thin: "thin", hair: "dotted", dotted: "dotted", dashed: "dashed", dashDot: "dashed", dashDotDot: "dashed", mediumDashed: "dashed", mediumDashDot: "dashed", mediumDashDotDot: "dashed", slantDashDot: "dashed", medium: "medium", thick: "thick", double: "double" };
+const edgeIn = (e) => { if (!e?.style || !LINES[e.style])
+    return undefined; const c = color(e.color); return c && c !== "#000000" ? { s: LINES[e.style], c } : { s: LINES[e.style] }; };
+const edgeOut = (e) => ({ style: e.s, color: argb(e.c ?? "#1E2438") });
 const looksParsable = (s) => /^[\s=+\-.$€£₱%\d]/.test(s) || /^(true|false)$/i.test(s.trim()) || /\d.*[/:-].*\d/.test(s);
 export async function importInto(book, buf, fileName) {
     const wb = new ExcelJS.Workbook();
@@ -107,15 +111,21 @@ export async function importInto(book, buf, fileName) {
                 }
                 const bd = cell.border;
                 if (bd) {
-                    if (bd.top?.style)
-                        st.bt = true;
-                    if (bd.bottom?.style)
-                        st.bb = true;
-                    if (bd.left?.style)
-                        st.bl = true;
-                    if (bd.right?.style)
-                        st.br = true;
+                    const o = {};
+                    const T = edgeIn(bd.top), B = edgeIn(bd.bottom), L = edgeIn(bd.left), R = edgeIn(bd.right);
+                    if (T)
+                        o.t = T;
+                    if (B)
+                        o.b = B;
+                    if (L)
+                        o.l = L;
+                    if (R)
+                        o.r = R;
+                    if (Object.keys(o).length)
+                        st.bd = o;
                 }
+                if (v && typeof v === "object" && typeof v.hyperlink === "string")
+                    st.lk = v.hyperlink;
                 const nf = cell.numFmt;
                 if (nf && nf !== "General")
                     st.fmt = nf;
@@ -138,6 +148,25 @@ export async function importInto(book, buf, fileName) {
                 const ci = (s) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
                 m.merges.push({ r1: +pa[2] - 1, c1: ci(pa[1]), r2: +pb[2] - 1, c2: ci(pb[1]) });
             }
+        }
+        const tc = color(ws.properties?.tabColor);
+        if (tc)
+            m.tabColor = tc;
+        const afr = ws.autoFilter;
+        if (afr) {
+            let a, b;
+            if (typeof afr === "string") {
+                const [x, y] = afr.split(":");
+                a = /^([A-Z]+)(\d+)$/.exec(x);
+                b = /^([A-Z]+)(\d+)$/.exec(y || x);
+            }
+            else if (afr.from && afr.to) {
+                const f = (z) => (typeof z === "string" ? /^([A-Z]+)(\d+)$/.exec(z) : [0, colName((z.column ?? z.col) - 1), String(z.row)]);
+                a = f(afr.from);
+                b = f(afr.to);
+            }
+            if (a && b)
+                m.af = { r1: +a[2] - 1, c1: colIndex(a[1]), r2: +b[2] - 1, c2: colIndex(b[1]), cols: {} };
         }
         const v0 = (ws.views && ws.views[0]) || {};
         if (v0.state === "frozen") {
@@ -169,7 +198,9 @@ export async function exportXlsx(book) {
     wb.creator = "Æramyd Numera";
     wb.created = new Date();
     for (const sh of book.sheets) {
-        const ws = wb.addWorksheet(sh.name, { views: sh.freezeR || sh.freezeC ? [{ state: "frozen", xSplit: sh.freezeC, ySplit: sh.freezeR }] : [] });
+        const ws = wb.addWorksheet(sh.name, { views: sh.freezeR || sh.freezeC ? [{ state: "frozen", xSplit: sh.freezeC, ySplit: sh.freezeR }] : [], properties: sh.tabColor ? { tabColor: argb(sh.tabColor) } : {} });
+        if (sh.af)
+            ws.autoFilter = colName(sh.af.c1) + (sh.af.r1 + 1) + ":" + colName(sh.af.c2) + (sh.af.r2 + 1);
         const u = book.used(sh);
         for (let r = 0; r < u.rows; r++)
             for (let c = 0; c < u.cols; c++) {
@@ -183,6 +214,8 @@ export async function exportXlsx(book) {
                     cell.value = { formula: f.slice(1), result: isErr ? { error: errCode(v) } : v ?? undefined };
                 else if (v !== null && v !== undefined)
                     cell.value = isErr ? { error: errCode(v) } : v;
+                if (st?.lk && cell.value !== null && cell.value !== undefined && typeof cell.value !== "object")
+                    cell.value = { text: String(cell.value), hyperlink: st.lk };
                 if (st) {
                     const font = { name: st.font ?? "Calibri", size: st.size ?? 11 };
                     if (st.b)
@@ -200,9 +233,9 @@ export async function exportXlsx(book) {
                         cell.fill = { type: "pattern", pattern: "solid", fgColor: argb(st.fill) };
                     if (st.h || st.v || st.wrap)
                         cell.alignment = { horizontal: st.h, vertical: st.v, wrapText: st.wrap || undefined };
-                    if (st.bt || st.bb || st.bl || st.br) {
-                        const t = { style: "thin", color: { argb: "FF1E2438" } };
-                        cell.border = { top: st.bt ? t : undefined, bottom: st.bb ? t : undefined, left: st.bl ? t : undefined, right: st.br ? t : undefined };
+                    if (st.bd) {
+                        const e = (sd) => (st.bd[sd] ? edgeOut(st.bd[sd]) : undefined);
+                        cell.border = { top: e("t"), bottom: e("b"), left: e("l"), right: e("r") };
                     }
                     if (st.fmt && st.fmt !== "General")
                         cell.numFmt = st.fmt;

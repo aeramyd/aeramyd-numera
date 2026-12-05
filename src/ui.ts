@@ -12,7 +12,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<s
   return el;
 }
 
-export interface MenuItem { label?: string; key?: string; run?: () => void; sub?: MenuItem[]; disabled?: boolean; sep?: boolean; check?: boolean }
+export interface MenuItem { label?: string; swatch?: string; key?: string; run?: () => void; sub?: MenuItem[]; disabled?: boolean; sep?: boolean; check?: boolean }
 const layer = () => document.getElementById("menu-layer")!;
 let closers: (() => void)[] = [];
 export function closeMenus() { closers.forEach((f) => f()); closers = []; layer().replaceChildren(); layer().style.pointerEvents = "none"; }
@@ -28,7 +28,7 @@ export function openMenu(anchor: DOMRect, items: MenuItem[], depth = 0, opener?:
   const build = () => {
     for (const it of items) {
       if (it.sep) { m.append(h("hr")); continue; }
-      const b = h("button", { role: "menuitem", disabled: it.disabled, type: "button" }, h("span", {}, (it.check ? "\u2713  " : "") + (it.label ?? "")), it.sub ? h("span", { class: "k" }, "\u203a") : it.key ? h("span", { class: "k" }, it.key) : null);
+      const b = h("button", { role: "menuitem", disabled: it.disabled, type: "button" }, h("span", { class: "mi" }, (it.check ? "\u2713  " : ""), it.swatch ? h("i", { class: "msw", style: { background: it.swatch } }) : null, it.label ?? ""), it.sub ? h("span", { class: "k" }, "\u203a") : it.key ? h("span", { class: "k" }, it.key) : null);
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         if (it.sub) { trimTo(depth + 1); const r = b.getBoundingClientRect(); openMenu(r, it.sub, depth + 1, b); return; }
@@ -46,9 +46,12 @@ export function openMenu(anchor: DOMRect, items: MenuItem[], depth = 0, opener?:
   };
   build(); L.append(m);
   const mr = m.getBoundingClientRect(); const vw = innerWidth, vh = innerHeight;
+  const topEdge = ((document.querySelector(".top") as HTMLElement | null)?.getBoundingClientRect().bottom ?? 0) + 6; // menus never cover the top bar
+  if (mr.height > vh - topEdge - 8) m.style.maxHeight = vh - topEdge - 8 + "px";
   let x = depth ? anchor.right - 4 : anchor.left, y = depth ? anchor.top - 8 : anchor.bottom + 4;
   if (x + mr.width > vw - 8) x = depth ? Math.max(8, anchor.left - mr.width + 4) : Math.max(8, vw - mr.width - 8);
-  if (y + mr.height > vh - 8) y = Math.max(8, vh - mr.height - 8);
+  if (y + mr.height > vh - 8) y = vh - Math.min(mr.height, vh - topEdge - 8) - 8;
+  y = Math.max(topEdge, y);
   m.style.left = x + "px"; m.style.top = y + "px"; m.dataset.depth = String(depth);
   if (depth === 0) {
     // click outside closes (the layer itself lets clicks through so the menu bar stays hoverable)
