@@ -25,6 +25,13 @@ icon("icon-devices.svg", '<rect x="4" y="9" width="28" height="21" rx="3"/><path
 icon("icon-themes.svg", f'<circle cx="24" cy="24" r="16"/><path d="M24 8a16 16 0 0 1 0 32z" fill="{C}"/>', "Light and dark themes")
 icon("icon-private.svg", '<path d="M24 5l15 6v12c0 9-6 15-15 20-9-5-15-11-15-20V11z"/><path d="M17 24l5 5 9-10"/>', "No accounts, no ads")
 
+icon("icon-charts.svg", '<path d="M6 41h36"/><rect x="10" y="26" width="7" height="15"/><rect x="21" y="11" width="7" height="30"/><rect x="32" y="19" width="7" height="22"/>', "Charts")
+icon("icon-filter.svg", '<path d="M6 10h36L28 26v12l-8 4V26z"/>', "Filter and sort")
+icon("icon-borders.svg", '<rect x="7" y="7" width="34" height="34" rx="3"/><path d="M24 7v34M7 24h34"/>', "Borders and formatting")
+icon("icon-print.svg", '<path d="M14 18V7h20v11"/><rect x="6" y="18" width="36" height="16" rx="3"/><path d="M14 28h20v13H14z"/>', "Print and PDF")
+icon("icon-shortcuts.svg", '<rect x="4" y="12" width="40" height="24" rx="4"/><path d="M11 20h2M17 20h2M23 20h2M29 20h2M35 20h2M11 28h2M35 28h2M18 28h12"/>', "Keyboard shortcuts")
+icon("icon-numbers.svg", '<path d="M19 8l-4 32M33 8l-4 32M9 18h32M7 30h32"/>', "Date and number formats")
+
 # ---- install cards
 def card(file, title, steps, glyph, label):
     lines = "".join(f'<text x="24" y="{104 + i*28}" font-family="{FONT}" font-size="13.5" fill="#9AA0B4"><tspan fill="#8F85FF" font-weight="700">{i+1}</tspan>  {s}</text>' for i, s in enumerate(steps))
