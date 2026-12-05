@@ -9,9 +9,16 @@ const srv = createServer((q, r) => { let p = join(site, decodeURIComponent(q.url
 const url = `http://localhost:${srv.address().port}/`;
 let fail = 0, cur = ""; const ok = (c, m) => { if (!c) { fail++; console.log("FAIL", cur, m); } else console.log("ok  ", cur, m); };
 
+// A throwaway keypair: the page's public key is swapped for it, so tokens can be made here without the real private key.
+const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]), tpub = await crypto.subtle.exportKey("jwk", kp.publicKey);
+const mint = async (o) => { const p = Buffer.from(JSON.stringify(o)).toString("base64url"); return p + "." + Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, kp.privateKey, new TextEncoder().encode(p))).toString("base64url"); };
+const SUP_TOKEN = { good: await mint({ app: "numera", kind: "supporter", orderId: "TEST12345678", iat: 1 }), wrongApp: await mint({ app: "aeramyd-plot", pro: true, iat: 1 }) };
+
 async function suite(name, type) {
   cur = name; const b = await type.launch(); const ctx = await b.newContext({ viewport: { width: 1180, height: 820 }, locale: "en-GB", serviceWorkers: "block" });
-  const page = await ctx.newPage(); const errs = []; page.on("pageerror", (e) => errs.push(String(e)));
+  const page = await ctx.newPage(); const errs = [];
+  await page.route("**/js/config.js", (r) => r.fulfill({ contentType: "text/javascript", body: readFileSync(join(site, "js/config.js"), "utf8").replace(/ x: "[^"]+"/, ` x: "${tpub.x}"`).replace(/ y: "[^"]+"/, ` y: "${tpub.y}"`) }));
+  await page.route("https://www.paypal.com/**", (r) => r.abort()); page.on("pageerror", (e) => errs.push(String(e)));
   await page.goto(url); await page.waitForFunction(() => window.__numera);
   const N = (f, a) => page.evaluate(f, a);
   const press = async (k) => { await page.keyboard.press(k); };
@@ -137,11 +144,23 @@ async function suite(name, type) {
   if (name === "chromium") { await N(() => { const st = document.createElement("style"); st.id = "print-page"; st.textContent = "@page{size:A4 portrait;margin:0}"; document.head.append(st); }); const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true }); const n = (pdf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) || []).length; const pages = await N(() => __numera.pagesFor({}).length); ok(n === pages, `PDF has ${n} pages, the plan says ${pages}`); const txt = pdf.toString("latin1"); ok(!/Sheet1|Cell address|Formula bar/.test(txt), "PDF holds no app UI text"); }
   await page.emulateMedia({ media: "screen" });
 
-  // ---- 5. coffee
-  await N(() => document.getElementById("coffee").click()); await page.click("#coffee-done"); ok(await N(() => !document.getElementById("coffee").hidden && !document.getElementById("coffee-confirm").hidden), "I already donated asks first and does not hide the button");
-  ok(/Hide the coffee button on this device\?/.test(await page.textContent("#coffee-confirm")), "confirm text"); await page.click("#coffee-keep"); ok(await N(() => !document.getElementById("coffee").hidden && document.getElementById("coffee-confirm").hidden), "Keep returns to the card");
-  await page.click("#coffee-done"); await page.click("#coffee-hide"); ok(await N(() => document.getElementById("coffee").hidden) && /Thank you/.test(await page.textContent("#toast")), "Hide hides it and shows Thank you.");
-  await N(() => { document.querySelectorAll("#menubar button")[8].click(); }); await page.click(".menu button:has-text('Support')"); ok(await N(() => !document.getElementById("coffee").hidden), "Help > Support Æramyd brings it back"); await N(() => { document.getElementById("coffee").click(); }); 
+  // ---- 5. Support card (the old Hide / Keep behaviour is gone) and the supporter token
+  await N(() => document.getElementById("coffee").click());
+  ok(await N(() => ["coffee-done", "coffee-confirm", "coffee-hide", "coffee-keep", "coffee-buy"].every((id) => !document.getElementById(id))), "old 'I already donated', Hide and Keep elements are gone");
+  const card = await page.textContent("#coffee-card");
+  ok(/Did you find this app useful\?/.test(card) && /Support Numera with any amount\./.test(card) && /Restore purchase/.test(card) && !/donat|removes|hide/i.test(card), "Support card text, no donation or hide wording");
+  ok(await N(() => [...document.querySelectorAll("#coffee-card .chip")].map((c) => c.textContent + c.getAttribute("aria-checked")).join() === "$1false,$3true,$5false,Otherfalse") && await N(() => [...document.querySelectorAll("#coffee-card .chip")].every((c) => c.getBoundingClientRect().height >= 44)), "chips $1 $3 $5 Other, $3 selected, 44px targets");
+  await page.click('.chip[data-amt="other"]'); await page.fill("#sp-other", "0.5"); ok(/Please enter at least \$1\./.test(await page.textContent("#sp-err")), "0.5 shows the minimum message"); await page.fill("#sp-other", "1250"); ok(await N(() => document.getElementById("sp-err").hidden), "1250 is accepted, no maximum");
+  ok(await N(() => { const z = (e) => +getComputedStyle(e).zIndex; return z(document.getElementById("coffee-card")) < 2147483647 && getComputedStyle(document.getElementById("coffee")).animationName === "coffeeglow"; }), "card sits below the top-bar strip, button keeps its glow");
+  await page.keyboard.press("Escape"); ok(await N(() => document.getElementById("coffee-card").hidden && !document.getElementById("coffee").hidden), "Escape closes the card, button stays");
+  await N(() => { document.querySelectorAll("#menubar button")[8].click(); }); ok(await page.locator(".menu button:has-text('Support Numera')").count() === 1 && await page.locator(".menu button:has-text('Restore purchase')").count() === 1, "Help has Support Numera and Restore purchase"); await page.keyboard.press("Escape");
+  await N(() => { document.querySelectorAll("#menubar button")[8].click(); }); await page.click(".menu button:has-text('Restore purchase')"); ok(await N(() => document.querySelectorAll(".dlg input").length === 2 && /Restore purchase/.test(document.querySelector(".dlg h2").textContent)), "Restore purchase asks for PayPal email and transaction ID"); await N(() => document.querySelectorAll(".scrim").forEach((e) => e.remove()));
+  // a token signed with the page's (test) public key hides the button everywhere
+  await N((t) => { localStorage.setItem("numera.supporter", t); }, SUP_TOKEN.good); await page.reload(); await page.waitForFunction(() => window.__numera); await page.waitForTimeout(300);
+  ok(await N(() => document.getElementById("coffee").hidden), "a valid supporter token removes the coffee button");
+  await N(() => { document.querySelectorAll("#menubar button")[8].click(); }); ok(await page.locator(".menu button:has-text('Support Numera')").count() === 0 && await page.locator(".menu button:has-text('Restore purchase')").count() === 1, "Help hides Support Numera, keeps Restore purchase"); await page.keyboard.press("Escape");
+  await N((t) => { localStorage.setItem("numera.supporter", t); }, SUP_TOKEN.wrongApp); await N(() => indexedDB.deleteDatabase && 0); await page.reload(); await page.waitForFunction(() => window.__numera); await page.waitForTimeout(300);
+  ok(await N(() => !document.getElementById("coffee").hidden), "a token for another app does not hide the button"); await N(() => localStorage.removeItem("numera.supporter"));
 
   // ---- 11. tab colour
   await reset(); await N(() => { document.querySelector(".tab").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); }); const menu = await page.textContent(".menu"); ok(/Tab colour/.test(menu) && /Rename/.test(menu) && /Duplicate/.test(menu) && /Delete/.test(menu) && /Move left/.test(menu) && /Move right/.test(menu), "tab menu has colour, rename, duplicate, delete, move");

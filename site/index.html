@@ -21,6 +21,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/app.css">
+<script src="config.js"></script>
 <script src="vendor/hyperformula.min.js" defer></script>
 <script src="vendor/exceljs.min.js" defer></script>
 <script src="vendor/fflate.min.js" defer></script>
@@ -28,7 +29,7 @@
 </head>
 <body>
 <div class="remove-blur" aria-hidden="true"></div>
-<div id="app" data-version="1.2.0">
+<div id="app" data-version="1.3.0">
   <header class="top">
     <img class="logo" src="icons/aeramyd-numera-mark-for-light-backgrounds.svg" alt="Æramyd Numera" width="24" height="24" id="logo">
     <span class="brand">Numera</span>
@@ -39,15 +40,27 @@
     <span class="status" id="offline">Ready offline</span>
     <button id="coffee" class="coffee" type="button" aria-label="Buy me a coffee" aria-haspopup="dialog" aria-expanded="false"></button>
   </header>
-  <div id="coffee-card" class="coffee-card" role="dialog" aria-label="Support Æramyd Numera" hidden>
-    <div id="coffee-main" class="coffee-pane">
-      <p>Did you find this app useful? Grab me a coffee :)</p>
-      <a id="coffee-buy" class="btn primary" href="https://paypal.me/aeramyd" target="_blank" rel="noopener">Buy me a coffee</a>
-      <button id="coffee-done" class="linkbtn" type="button">I already donated</button>
+  <div id="coffee-card" class="coffee-card" role="dialog" aria-label="Support Numera" hidden>
+    <div id="sp-main" class="coffee-pane">
+      <p class="sp-title">Did you find this app useful?</p>
+      <p class="sp-sub">Support Numera with any amount.</p>
+      <div class="chips" role="radiogroup" aria-label="Amount in US dollars">
+        <button type="button" class="chip" role="radio" aria-checked="false" data-amt="1">$1</button>
+        <button type="button" class="chip" role="radio" aria-checked="true" data-amt="3">$3</button>
+        <button type="button" class="chip" role="radio" aria-checked="false" data-amt="5">$5</button>
+        <button type="button" class="chip" role="radio" aria-checked="false" data-amt="other">Other</button>
+      </div>
+      <label id="sp-other-wrap" class="sp-other" hidden><span>$</span><input id="sp-other" type="text" inputmode="decimal" placeholder="10" aria-label="Amount in US dollars" autocomplete="off" spellcheck="false"></label>
+      <p id="sp-err" class="sp-err" role="alert" hidden></p>
+      <div id="sp-pay" class="sp-pay"></div>
+      <button id="sp-restore" class="linkbtn" type="button">Restore purchase</button>
     </div>
-    <div id="coffee-confirm" class="coffee-pane" hidden>
-      <p>Hide the coffee button on this device?</p>
-      <div class="row2"><button id="coffee-hide" class="btn" type="button">Hide</button><button id="coffee-keep" class="btn primary" type="button">Keep</button></div>
+    <div id="sp-thanks" class="coffee-pane" hidden>
+      <p class="sp-title">Thank you</p>
+      <p class="sp-sub">Transaction ID</p>
+      <div class="sp-tx"><code id="sp-txid"></code><button id="sp-copy" class="btn small" type="button">Copy</button></div>
+      <p class="sp-sub">Keep this ID to restore on another device.</p>
+      <button id="sp-done" class="btn primary" type="button">Done</button>
     </div>
   </div>
   <div id="toolbar" class="toolbar" role="toolbar" aria-label="Formatting"></div>

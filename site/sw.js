@@ -1,5 +1,5 @@
 // Æramyd Numera service worker: cache-first offline app shell.
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const CACHE = "numera-" + VERSION;
 const SHELL = [
   "./",
@@ -35,6 +35,7 @@ const SHELL = [
   "js/numfmt.js",
   "js/print.js",
   "js/store.js",
+  "js/support.js",
   "js/ui.js",
   "js/xlsx.js",
   "manifest.webmanifest",
@@ -66,5 +67,7 @@ self.addEventListener("fetch", (e) => {
     );
     return;
   }
+  // Support checkout settings: always the network first. It is not in the offline shell.
+  if (url.pathname.endsWith("/config.js") && !url.pathname.endsWith("/js/config.js")) { e.respondWith(fetch(req).catch(() => caches.match(req, { ignoreSearch: true }))); return; }
   e.respondWith(caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req)));
 });

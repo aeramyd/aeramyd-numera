@@ -1,5 +1,6 @@
 // Æramyd Numera: app shell. Wires the grid, menus, toolbar, Properties panel, files and autosave.
-import { APP_VERSION, DONATE_URL, GITHUB_URL, ABOUT_TAGLINE } from "./config.js";
+import { APP_VERSION, GITHUB_URL, ABOUT_TAGLINE } from "./config.js";
+import { initSupport, isSupporter, supporterTx, validAmount, renderPayPal, restorePurchase } from "./support.js";
 import { Book, Rng, Style, ColFilter, LineStyle, BorderKind, addrName, rngName, parseRange, norm, region, insertRows, deleteRows, insertCols, deleteCols, sortRange, hasHeader, colName, applyBorders, afApply, afClear, afActive, colKind, FILTER_OPS, DEF_COL, DEF_ROW } from "./model.js";
 import { Grid } from "./grid.js";
 import { Chart, ChartType, newChartId } from "./model.js";
@@ -535,8 +536,7 @@ void MARGINS;
 function aboutDialog() {
   dialog({ title: "About Æramyd Numera", body: h("div", {},
     h("p", { style: { color: "var(--fg)" } }, "A free spreadsheet that opens and saves .xlsx files. It works offline, has no accounts and no ads. Version " + APP_VERSION + "."),
-    h("p", {}, ABOUT_TAGLINE), h("a", { class: "btn primary about-coffee", href: DONATE_URL, target: "_blank", rel: "noopener" }, h("span", { html: ICON.coffee }), "Grab me a coffee"),
-    coffeeHidden ? h("p", {}, h("button", { class: "btn small", type: "button", onclick: () => { setCoffeeHidden(false); toast("Coffee button is back"); } }, "Show coffee button again")) : null,
+    h("p", {}, ABOUT_TAGLINE), isSupporter() ? null : h("button", { class: "btn primary about-coffee", type: "button", onclick: () => { document.querySelector<HTMLElement>(".scrim .dlg .tb")?.click(); showSupport(); } }, h("span", { html: ICON.coffee }), "Buy me a coffee"),
     h("p", {}, "An app by Æramyd. Source code is GPL-3.0 and on ", h("a", { href: GITHUB_URL, target: "_blank", rel: "noopener" }, "GitHub"), "."),
     h("p", {}, "Built with HyperFormula (GPL-3.0), ExcelJS (MIT) and Inter (SIL OFL). Your files never leave your device.")), buttons: [{ label: "Close", primary: true }] });
 }
@@ -643,7 +643,7 @@ const menus: Menu[] = [
     { label: "Freeze panes", sub: [
       { label: "Freeze first row", run: () => freeze(1, 0) }, { label: "Freeze first column", run: () => freeze(0, 1) }, { label: "Freeze up to current cell", run: () => freeze(grid.ar, grid.ac) }, { label: "Unfreeze", run: () => freeze(0, 0) }] } ] },
   { name: "Tools", items: () => [{ label: "Search commands...", key: keyOf("palette"), run: commandPalette }, { sep: true }, { label: "AutoSum", key: keyOf("autosum"), run: autoSum }, { label: "Insert function...", run: functionDialog }, { label: "Find and replace...", key: keyOf("find"), run: findDialog }, { label: "Go to...", key: keyOf("goto"), run: gotoDialog }] },
-  { name: "Help", items: () => [{ label: "Install app", run: installApp }, { label: "Keyboard shortcuts", key: keyOf("shortcuts"), run: shortcutsDialog }, { label: "Support Æramyd", run: showSupport }, { label: "About Æramyd Numera", run: aboutDialog }, { label: "Source code on GitHub", run: () => window.open(GITHUB_URL, "_blank", "noopener") }] },
+  { name: "Help", items: () => [{ label: "Install app", run: installApp }, { label: "Keyboard shortcuts", key: keyOf("shortcuts"), run: shortcutsDialog }, ...(isSupporter() ? [] : [{ label: "Support Numera", run: showSupport }]), { label: "Restore purchase", run: restoreDialog }, { label: "About Æramyd Numera", run: aboutDialog }, { label: "Source code on GitHub", run: () => window.open(GITHUB_URL, "_blank", "noopener") }] },
 ];
 let openTop = -1;
 function openMenuAt(i: number) {
@@ -859,26 +859,44 @@ async function installApp() {
     h("ol", { style: { margin: "0 0 10px", paddingLeft: "20px" } }, li("Tap the Share button."), li("Choose Add to Home Screen."), li("Tap Add.")),
     h("p", {}, "On Chrome or Edge for desktop and Android, use the install icon in the address bar, or the browser menu, then Install app.")), buttons: [{ label: "Got it", primary: true }] });
 }
-// coffee button: a small card, plus an honor-system "already donated" flag kept in IndexedDB
+// Support: the coffee button opens a card with a PayPal payment. A signed supporter token (see support.ts) hides the button on this device.
 const coffeeBtn = $("coffee"), coffeeCard = $("coffee-card");
-let coffeeHidden = false;
-function setCoffeeHidden(v: boolean) { coffeeHidden = v; coffeeBtn.hidden = v; coffeeCard.hidden = true; kvSet("coffeeHidden", v); }
-function closeCoffee() { coffeeCard.hidden = true; coffeeBtn.setAttribute("aria-expanded", "false"); }
-coffeeBtn.addEventListener("click", (e) => {
-  e.stopPropagation(); closeMenus();
-  if (!coffeeCard.hidden) { closeCoffee(); return; }
-  coffeeView(false); const r = coffeeBtn.getBoundingClientRect(); coffeeCard.hidden = false; coffeeBtn.setAttribute("aria-expanded", "true");
+let spAmount: number | "other" = 3, ppBox = $("sp-pay"), ppDrawn = false;
+const spErr = $("sp-err"), spOther = $("sp-other") as HTMLInputElement;
+const spValue = () => (spAmount === "other" ? validAmount(spOther.value) : spAmount);
+const spBad = () => { spErr.textContent = "Please enter at least $1."; spErr.hidden = false; spOther.focus(); };
+function spChoose(v: string) {
+  spAmount = v === "other" ? "other" : +v; spErr.hidden = true;
+  coffeeCard.querySelectorAll<HTMLElement>(".chip").forEach((c) => c.setAttribute("aria-checked", String(c.dataset.amt === v)));
+  $("sp-other-wrap").hidden = v !== "other"; if (v === "other") spOther.focus();
+}
+coffeeCard.querySelectorAll<HTMLElement>(".chip").forEach((c) => c.addEventListener("click", () => spChoose(c.dataset.amt!)));
+spOther.addEventListener("input", () => { spErr.hidden = validAmount(spOther.value) !== null || !spOther.value; if (!spErr.hidden) spErr.textContent = "Please enter at least $1."; });
+function applySupporter() { coffeeBtn.hidden = isSupporter() && coffeeCard.hidden; }
+function closeCoffee() { coffeeCard.hidden = true; coffeeBtn.setAttribute("aria-expanded", "false"); $("sp-main").hidden = false; $("sp-thanks").hidden = true; applySupporter(); }
+function openCoffee() {
+  if (isSupporter()) return;
+  closeMenus(); $("sp-main").hidden = false; $("sp-thanks").hidden = true; spErr.hidden = true;
+  coffeeBtn.hidden = false; const r = coffeeBtn.getBoundingClientRect(); coffeeCard.hidden = false; coffeeBtn.setAttribute("aria-expanded", "true");
   coffeeCard.style.top = r.bottom + 10 + "px"; coffeeCard.style.left = Math.max(8, Math.min(innerWidth - 280, r.right - 272)) + "px";
-});
-document.addEventListener("pointerdown", (e) => { if (!coffeeCard.hidden && !coffeeCard.contains(e.target as Node) && !coffeeBtn.contains(e.target as Node)) closeCoffee(); });
-addEventListener("keydown", (e) => { if (e.key === "Escape") closeCoffee(); });
-$("coffee-buy").addEventListener("click", () => closeCoffee());
-const coffeeAsk = $("coffee-confirm"), coffeeMain = $("coffee-main");
-const coffeeView = (confirm: boolean) => { coffeeAsk.hidden = !confirm; coffeeMain.hidden = confirm; };
-$("coffee-done").addEventListener("click", () => coffeeView(true)); // never hide on a single tap: ask first
-$("coffee-keep").addEventListener("click", () => coffeeView(false));
-$("coffee-hide").addEventListener("click", () => { setCoffeeHidden(true); coffeeView(false); toast("Thank you."); });
-function showSupport() { if (coffeeHidden) setCoffeeHidden(false); coffeeView(false); coffeeBtn.click(); }
+  if (!ppDrawn || !navigator.onLine) { ppDrawn = true; void renderPayPal(ppBox, spValue, spBad, () => { $("sp-txid").textContent = supporterTx(); $("sp-main").hidden = true; $("sp-thanks").hidden = false; ($("sp-done") as HTMLElement).focus(); }).then(() => { if (!navigator.onLine) ppDrawn = false; }); }
+}
+coffeeBtn.addEventListener("click", (e) => { e.stopPropagation(); if (!coffeeCard.hidden) closeCoffee(); else openCoffee(); });
+document.addEventListener("pointerdown", (e) => { if (!coffeeCard.hidden && $("sp-thanks").hidden && !coffeeCard.contains(e.target as Node) && !coffeeBtn.contains(e.target as Node)) closeCoffee(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !coffeeCard.hidden) { closeCoffee(); coffeeBtn.focus(); } });
+$("sp-done").addEventListener("click", closeCoffee);
+$("sp-copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText($("sp-txid").textContent || ""); toast("Copied"); } catch { toast("Select the ID and copy it"); } });
+$("sp-restore").addEventListener("click", () => { closeCoffee(); restoreDialog(); });
+function showSupport() { openCoffee(); }
+function restoreDialog() {
+  const email = h("input", { type: "email", autocomplete: "email", spellcheck: "false", "aria-label": "PayPal email" }) as HTMLInputElement;
+  const tx = h("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": "Transaction ID" }) as HTMLInputElement;
+  const err = h("p", { class: "sp-err", role: "alert", hidden: "" });
+  dialog({ title: "Restore purchase", body: h("div", { class: "sp-restore" }, h("label", {}, "PayPal email", email), h("label", {}, "Transaction ID", tx), err), buttons: [{ label: "Cancel" }, { label: "Restore", primary: true, run: (close) => {
+    err.hidden = true;
+    restorePurchase(email.value, tx.value).then(() => { close(); applySupporter(); toast("Purchase restored. Thank you."); }, (e) => { err.textContent = (e as Error).message; err.hidden = false; });
+    return false; } }] });
+}
 const setOnline = () => { const o = $("offline"); if (o) o.textContent = navigator.onLine ? "Ready offline" : "Offline"; };
 addEventListener("online", setOnline); addEventListener("offline", setOnline); setOnline();
 if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -890,7 +908,7 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
 // ---------------------------------------------------------------- boot
 async function boot() {
   buildMenubar(); buildToolbar(); buildRail(); applyTheme();
-  if (await kvGet("coffeeHidden")) { coffeeHidden = true; coffeeBtn.hidden = true; }
+  await initSupport(); applySupporter();
   const saved = await kvGet<{ snapshot: string; hasHandle?: boolean }>("current");
   if (saved?.snapshot) { try { book.restore(saved.snapshot); if (saved.hasHandle) fileHandle = (await kvGet("handle")) ?? null; ($("docname") as HTMLInputElement).value = book.name; } catch (e) { console.warn("restore failed", e); } }
   if (localStorage.getItem("numera.side") === "1" && innerWidth > 900) toggleSide(true);

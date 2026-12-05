@@ -20,7 +20,7 @@ cpSync(join(root, "build/js"), join(site, "js"), { recursive: true });
 const walk = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
 const shell = ["./", ...walk(site)
   .map((f) => relative(site, f))
-  .filter((f) => !f.startsWith("_") && f !== "sw.js" && !f.endsWith(".map"))
+  .filter((f) => !f.startsWith("_") && f !== "sw.js" && f !== "config.js" && !f.endsWith(".map"))
   .sort()];
 
 for (const f of ["index.html", "sw.js"]) {

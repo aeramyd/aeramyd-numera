@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+- Support Numera replaces the old coffee card. The round coffee button opens a card with $1, $3, $5 or Other (any amount from $1, no maximum) and PayPal checkout, through the shared Æramyd Worker (`aeramyd-pay`). Nothing in Numera is locked, and there are no accounts.
+- After a payment the card shows the transaction ID with a Copy button, and the coffee button is hidden on that device. It is stored as a signed supporter token (checked offline with the public key) in IndexedDB with a localStorage fallback.
+- Help menu: Support Numera (hidden once supported) and Restore purchase (PayPal email and transaction ID, to restore on another device).
+- Removed: "I already donated", the Hide / Keep question, and the Help item that put the button back. The button can no longer be hidden without paying. Devices that hid it before will show it again.
+- New `public/config.js` (Worker URL and PayPal Client ID, public by design). It is not in the offline cache; the PayPal script is loaded from PayPal and is never cached.
+- Worker (`worker/` in Aeramyd Plot 1.2.0, the shared source): Numera order, capture and restore routes. Other apps' licences are unchanged.
+- Tests: `tools/support-test.mjs` (token, amounts, idempotent capture, restore) and the browser test.
+
 ## 1.2.0
 - Charts. Insert, Chart (or the chart button at the end of the toolbar) turns the selected cells into a chart: Column, Stacked column, 100% stacked column, Bar, Stacked bar, Line, Line with markers, Area, Stacked area, Pie, Donut, Scatter, Combo (column + line) and Radar.
 - Move a chart by dragging it and resize it from the handles (mouse, finger or Apple Pencil: a finger first selects, then drags, so the sheet still scrolls). Charts update live when cells change. Delete, Cmd or Ctrl+D duplicates, copy and paste, undo and redo.

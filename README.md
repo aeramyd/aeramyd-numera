@@ -383,7 +383,9 @@ Safari on iPad has no way for a web app to write back to a file you opened. Use 
 <details>
 <summary><strong>How do I hide the coffee button?</strong></summary>
 
-Click the coffee button in the top bar, then <strong>I already donated</strong>, then <strong>Hide</strong>. It asks first, so one tap never hides it. To bring it back, open <strong>Help</strong>, then <strong>Support Æramyd</strong>.
+Numera is free, and nothing in it is locked. If you support it with any amount from $1, the coffee button is hidden on that device. Use **Restore purchase** (Help menu, or the link in the support card) to bring that back on another device: enter your PayPal email and the transaction ID you were shown.
+
+The iPad Home Screen app and Safari do not share storage, so a copy opened in Safari needs **Restore purchase** once.
 </details>
 
 <details>

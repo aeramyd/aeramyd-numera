@@ -26,5 +26,7 @@ self.addEventListener("fetch", (e) => {
     );
     return;
   }
+  // Support checkout settings: always the network first. It is not in the offline shell.
+  if (url.pathname.endsWith("/config.js") && !url.pathname.endsWith("/js/config.js")) { e.respondWith(fetch(req).catch(() => caches.match(req, { ignoreSearch: true }))); return; }
   e.respondWith(caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req)));
 });
