@@ -1,6 +1,7 @@
 // Canvas grid: virtual scrolling on a native scroller, frozen panes, merges, selection, in-cell editor.
 import { Book, SheetMeta, Rng, Style, Edge, Borders, DEF_COL, DEF_ROW, norm, rngName, addrName, afActive } from "./model.js";
 import { MAX_ROWS, MAX_COLS } from "./config.js";
+import { ChartView, HW, HH } from "./chartview.js";
 
 export interface Callbacks {
   select(): void;
@@ -23,10 +24,15 @@ export interface Callbacks {
   filterMenu?(col: number, r: DOMRect): void;
   /** Cmd or Ctrl click on a cell that holds a link. */
   openLink?(url: string): void;
+  /** A chart was selected or deselected (see `selChart`). */
+  chartSelect?(): void;
+  /** A chart was moved or resized; `before` is the snapshot taken before the change, for undo. */
+  chartChanged?(before: string): void;
+  /** Double click on a chart: open its editor. */
+  chartOpen?(id: string): void;
 }
 /** Enter: started by typing, arrows leave the cell. Edit: started by F2, double click or a click in the text, arrows move the caret. */
 export type EditMode = "enter" | "edit";
-const HW = 46, HH = 28;
 
 const PAL = {
   light: { bg: "#FFFFFF", grid: "#E4E7F0", hbg: "#F5F6FA", htx: "#6B7186", hsel: "#E7E5FF", text: "#1E2438", sel: "rgba(85,70,255,.10)", hline: "#D5D9E6" },
@@ -88,9 +94,12 @@ export class Grid {
     this.handle.addEventListener("pointerup", () => { this.drag = null; });
     this.handle.addEventListener("pointercancel", () => { this.drag = null; });
     this.handle.addEventListener("lostpointercapture", () => { this.drag = null; });
+    this.cv = new ChartView(this);
     this.relayout();
   }
   keepEdit = false;
+  cv: ChartView; selChart: string | null = null;
+  selectChart(id: string | null) { if (id === this.selChart) return; this.selChart = id; this.cv.render(); this.cb.chartSelect?.(); }
 
   get sh(): SheetMeta { return this.book.sh; }
   get sel(): Rng { return this.expandMerges(norm({ r1: this.ar, c1: this.ac, r2: this.fr, c2: this.fc })); }
@@ -99,7 +108,7 @@ export class Grid {
   get sx() { return this.scroller.scrollLeft; }
   get sy() { return this.scroller.scrollTop; }
 
-  setTheme(dark: boolean) { this.dark = dark; this.pal = dark ? PAL.dark : PAL.light; this.draw(); }
+  setTheme(dark: boolean) { this.dark = dark; this.pal = dark ? PAL.dark : PAL.light; this.draw(); this.cv.render(); }
   setZoom(z: number) { this.zoom = Math.max(0.5, Math.min(2, z)); this.relayout(); }
 
   // ---- layout
@@ -113,7 +122,7 @@ export class Grid {
     for (let r = 0; r < this.nRows; r++) this.rowY[r + 1] = this.rowY[r] + (sh.hidden.has(r) ? 0 : (sh.rowH[r] ?? DEF_ROW) * z);
     this.spacer.style.width = HW + this.colX[this.nCols] + 120 + "px";
     this.spacer.style.height = HH + this.rowY[this.nRows] + 120 + "px";
-    this.draw();
+    this.draw(); if (this.selChart && !sh.charts.some((c) => c.id === this.selChart)) this.selChart = null; this.cv.render();
   }
   private growIfNeeded() {
     const vr = this.rowAtY(this.sy + this.H), vc = this.colAtX(this.sx + this.W);
@@ -173,6 +182,7 @@ export class Grid {
     return c;
   }
   private paint() {
+    this.cv.place();
     const ctx = this.ctx, p = this.pal, sh = this.sh, W = this.W, H = this.H;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = p.bg; ctx.fillRect(0, 0, W, H);
@@ -401,6 +411,7 @@ export class Grid {
     const { x, y } = this.pos(e);
     if (x > this.W - 16 || y > this.H - 16) return; // native scrollbars
     this.touch = e.pointerType === "touch";
+    if (this.selChart) this.selectChart(null);
     if (this.editing) {
       // point mode: while typing a formula, a click or drag inserts a reference at the caret
       if (y > HH && x > HW && this.canPoint()) {
@@ -499,6 +510,7 @@ export class Grid {
     if (this.editing) return;
     const mod = e.metaKey || e.ctrlKey;
     if (this.cb.key(e)) { e.preventDefault(); return; }
+    if (this.selChart && !mod && e.key !== "Shift" && e.key !== "Tab") this.selectChart(null);
     const mv = (dr: number, dc: number) => {
       e.preventDefault();
       const base = e.shiftKey ? { r: this.fr, c: this.fc } : { r: this.ar, c: this.ac };

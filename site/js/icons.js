@@ -25,6 +25,7 @@ export const ICON = {
     borderNone: p('<rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="2 3"/>'),
     fillColor: p('<path d="m5 13 7-8 7 8-7 7z"/><path d="M20 17c0 1.4-.9 2.5-2 2.5s-2-1.1-2-2.5c0-1 2-3 2-3s2 2 2 3z"/>'),
     textColor: p('<path d="M7 17 12 5l5 12M8.8 13h6.4"/>'),
+    chart: p('<path d="M4 20V11"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M3 20h18"/>'),
     sigma: p('<path d="M18 5H6l7 7-7 7h12"/>'),
     menu: p('<path d="M4 7h16M4 12h16M4 17h16"/>'),
     check: p('<path d="m5 12 5 5 9-10"/>'),

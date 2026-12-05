@@ -1,5 +1,6 @@
 import { formatValue, isDateFormat } from "./numfmt.js";
 import { parseDateInput, deviceDateOrder } from "./dates.js";
+export const newChartId = () => "c" + Math.random().toString(36).slice(2, 9);
 export const DEF_COL = 96, DEF_ROW = 26;
 export const colName = (c) => { let s = ""; c++; while (c > 0) {
     const m = (c - 1) % 26;
@@ -26,7 +27,7 @@ export function parseRange(s) {
 }
 export const norm = (a) => ({ r1: Math.min(a.r1, a.r2), c1: Math.min(a.c1, a.c2), r2: Math.max(a.r1, a.r2), c2: Math.max(a.c1, a.c2) });
 export function newMeta(id, name) {
-    return { id, name, styles: new Map(), merges: [], colW: {}, rowH: {}, hidden: new Set(), freezeR: 0, freezeC: 0, af: null, afh: new Set() };
+    return { id, name, charts: [], styles: new Map(), merges: [], colW: {}, rowH: {}, hidden: new Set(), freezeR: 0, freezeC: 0, af: null, afh: new Set() };
 }
 const HF_CONFIG = { licenseKey: "gpl-v3", useColumnIndex: false, maxRows: 100000, maxColumns: 1000, dateFormats: ["MM/DD/YYYY", "MM/DD/YY", "YYYY-MM-DD", "D MMM YYYY"], timeFormats: ["hh:mm", "hh:mm:ss.sss"] };
 export function errCode(v) {
@@ -190,8 +191,13 @@ export class Book {
         name = name.trim();
         if (!name || this.sheets.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase()) || /[\\/?*[\]:]/.test(name))
             return false;
+        const old = this.sheets[i].name;
         this.hf.renameSheet(this.sheets[i].id, name);
         this.sheets[i].name = name;
+        for (const sh of this.sheets)
+            for (const c of sh.charts)
+                if ((c.dataSheet ?? sh.name) === old)
+                    c.dataSheet = name === sh.name ? undefined : name;
         return true;
     }
     removeSheet(i) {
@@ -222,6 +228,7 @@ export class Book {
         m.af = s.af ? JSON.parse(JSON.stringify(s.af)) : null;
         m.tabColor = s.tabColor;
         m.printArea = s.printArea ? { ...s.printArea } : null;
+        m.charts = s.charts.map((c) => ({ ...JSON.parse(JSON.stringify(c)), id: newChartId() }));
         this.sheets.splice(i + 1, 0, m);
         this.active = i + 1;
     }
@@ -232,7 +239,7 @@ export class Book {
             name: this.name, active: this.active,
             sheets: this.sheets.map((s) => ({
                 name: s.name, cells: this.hf.getSheetSerialized(s.id), styles: [...s.styles], merges: s.merges, colW: s.colW, rowH: s.rowH,
-                hidden: [...s.hidden], fr: s.freezeR, fc: s.freezeC, af: s.af, afh: [...s.afh], tc: s.tabColor ?? null, pa: s.printArea ?? null,
+                hidden: [...s.hidden], fr: s.freezeR, fc: s.freezeC, af: s.af, afh: [...s.afh], tc: s.tabColor ?? null, pa: s.printArea ?? null, ch: s.charts,
             })),
         });
     }
@@ -255,6 +262,7 @@ export class Book {
             m.afh = new Set(s.afh ?? []);
             m.tabColor = s.tc ?? undefined;
             m.printArea = s.pa ?? null;
+            m.charts = s.ch ?? [];
             return m;
         });
         this.name = d.name;
@@ -493,6 +501,21 @@ export function shiftMeta(sh, axis, at, n) {
                         nc[a] = v;
                 }
                 af.cols = nc;
+            }
+        }
+    }
+    for (const ch of sh.charts) {
+        if (ch.dataSheet && ch.dataSheet !== sh.name)
+            continue;
+        const sp = axis === "row" ? spanAfter(ch.ref.r1, ch.ref.r2, at, n) : spanAfter(ch.ref.c1, ch.ref.c2, at, n);
+        if (sp) {
+            if (axis === "row") {
+                ch.ref.r1 = sp[0];
+                ch.ref.r2 = sp[1];
+            }
+            else {
+                ch.ref.c1 = sp[0];
+                ch.ref.c2 = sp[1];
             }
         }
     }

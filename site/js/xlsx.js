@@ -1,3 +1,4 @@
+import { addCharts, readCharts } from "./chartxml.js";
 import { errCode, newMeta, colName, colIndex, DEF_COL, DEF_ROW } from "./model.js";
 const THEME = ["FFFFFF", "000000", "E7E6E6", "44546A", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"];
 function tint(hex, t) {
@@ -26,6 +27,7 @@ export async function importInto(book, buf, fileName) {
     const data = {};
     const metas = [];
     const names = [];
+    const orig = new Map();
     wb.eachSheet((ws) => {
         if (ws.state && ws.state !== "visible")
             return;
@@ -182,6 +184,7 @@ export async function importInto(book, buf, fileName) {
             rows[r] = rows[r] ?? [];
         data[name] = rows;
         metas.push(m);
+        orig.set(String(ws.name), m);
     });
     if (!metas.length) {
         data["Sheet1"] = [];
@@ -192,6 +195,14 @@ export async function importInto(book, buf, fileName) {
     book.sheets = metas;
     book.active = 0;
     book.name = fileName;
+    const rc = readCharts(new Uint8Array(buf), (n) => orig.get(n));
+    for (const f of rc.found) {
+        const m = orig.get(f.sheet);
+        if (f.chart.dataSheet)
+            f.chart.dataSheet = orig.get(f.chart.dataSheet)?.name ?? f.chart.dataSheet;
+        m.charts.push(f.chart);
+    }
+    return { skippedCharts: rc.skipped };
 }
 export async function exportXlsx(book) {
     const wb = new ExcelJS.Workbook();
@@ -250,5 +261,5 @@ export async function exportXlsx(book) {
         for (const m of sh.merges)
             ws.mergeCells(m.r1 + 1, m.c1 + 1, m.r2 + 1, m.c2 + 1);
     }
-    return new Uint8Array(await wb.xlsx.writeBuffer());
+    return addCharts(new Uint8Array(await wb.xlsx.writeBuffer()), book);
 }

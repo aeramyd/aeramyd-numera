@@ -1,5 +1,5 @@
 // Æramyd Numera service worker: cache-first offline app shell.
-const VERSION = "1.1.5";
+const VERSION = "1.2.0";
 const CACHE = "numera-" + VERSION;
 const SHELL = [
   "./",
@@ -20,6 +20,10 @@ const SHELL = [
   "icons/og.png",
   "index.html",
   "js/assist.js",
+  "js/chartpanel.js",
+  "js/charts.js",
+  "js/chartview.js",
+  "js/chartxml.js",
   "js/config.js",
   "js/dates.js",
   "js/functions.js",
@@ -35,6 +39,7 @@ const SHELL = [
   "js/xlsx.js",
   "manifest.webmanifest",
   "vendor/exceljs.min.js",
+  "vendor/fflate.min.js",
   "vendor/hyperformula.min.js"
 ];
 

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs"; import vm from "node:vm"; import { fileURLToPath, pathToFileURL } from "node:url"; import { join } from "node:path";
 const root = fileURLToPath(new URL("..", import.meta.url));
 globalThis.self = globalThis; globalThis.window = globalThis;
-for (const f of ["hyperformula.min.js", "exceljs.min.js"]) vm.runInThisContext(readFileSync(join(root, "public/vendor", f), "utf8"), { filename: f });
+for (const f of ["hyperformula.min.js", "exceljs.min.js", "fflate.min.js"]) vm.runInThisContext(readFileSync(join(root, "public/vendor", f), "utf8"), { filename: f });
 const { Book } = await import(pathToFileURL(join(root, "site/js/model.js")).href);
 const { importInto, exportXlsx } = await import(pathToFileURL(join(root, "site/js/xlsx.js")).href);
 const { formatValue } = await import(pathToFileURL(join(root, "site/js/numfmt.js")).href);
@@ -130,5 +130,55 @@ ok(parseDateInput("1/1/29", "dmy")?.serial === Math.round((Date.UTC(2029, 0, 1) 
   ok(t.af && t.af.r1 === 0 && t.af.c2 === 2 && t.af.r2 === 1, "autoFilter kept: " + JSON.stringify(t.af));
   const snap = bk.snapshot(); const b3 = new Book(); b3.restore(snap); ok(b3.sheets[0].tabColor === "#2F6FDE" && b3.sheets[0].af?.r2 === 1 && b3.sheets[0].styles.get("0,1")?.bd?.b?.s === "dashed", "snapshot keeps tab colour, filter, borders");
   const old = JSON.parse(bk.snapshot()); old.sheets[0].styles = [["0,0", { bt: true, bl: true }]]; const b4 = new Book(); b4.restore(JSON.stringify(old)); ok(b4.sheets[0].styles.get("0,0")?.bd?.t?.s === "thin", "old autosave (bt/bl flags) upgrades to the new border model");
+}
+
+// ---- charts: every type, saved to .xlsx and read back
+{
+  const { newChart, chartData, drawChart, CHART_TYPES } = await import(pathToFileURL(join(root, "site/js/charts.js")).href);
+  const { chartXml, readCharts } = await import(pathToFileURL(join(root, "site/js/chartxml.js")).href);
+  const { execFileSync } = await import("node:child_process"); const { writeFileSync, mkdirSync, rmSync } = await import("node:fs"); const os = await import("node:os");
+  const tmp = join(os.tmpdir(), "numera-chart-test"); rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
+  const bk = new Book(); const sh = bk.sh;
+  [["Date", "Number", "Name"], ["2026-01-05", 12, "Rent"], ["2026-02-05", 18.5, "Power"], ["2026-03-05", 9, "Water"], ["2026-04-05", 25, "Food"], ["2026-05-05", 14, "Fuel"]].forEach((row, r) => row.forEach((v, c) => bk.setRaw(sh, r, c, String(v))));
+  bk.setRaw(sh, 0, 3, "Second"); [3, 8, 6, 11, 5].forEach((v, i) => bk.setRaw(sh, i + 1, 3, String(v)));
+  const g = { r1: 0, c1: 0, r2: 5, c2: 3 };
+  const d0 = chartData(bk, sh, newChart(bk, sh, g, "column", { x: 0, y: 0, w: 800, h: 600 }));
+  ok(d0.series.length === 2 && d0.series[0].name === "Number" && d0.cats[0] === "2026-01-05" && d0.series[1].vals[2] === 6, "chart data: Date as labels, Number and Second as series, Name skipped");
+  const types = CHART_TYPES.map((t) => t.type);
+  ok(types.length === 14, "14 chart types: " + types.join(","));
+  types.forEach((t, i) => { const ch = newChart(bk, sh, g, t, { x: 0, y: 0, w: 800, h: 600 }); ch.title = "T " + t; ch.xTitle = "X & <axis>"; ch.yTitle = "Y"; ch.labels = i % 2 === 0; ch.legend = ["bottom", "right", "top", "left"][i % 4]; ch.x = 30 + i * 10; ch.y = 40 + i * 20; ch.colors = i === 3 ? ["#112233"] : []; sh.charts.push(ch); });
+  const bytes = await exportXlsx(bk);
+  const { unzipSync } = globalThis.fflate; const files = unzipSync(bytes);
+  ok(Object.keys(files).filter((f) => /^xl\/charts\/chart\d+\.xml$/.test(f)).length === 14 && files["xl/drawings/drawing1.xml"] && files["xl/drawings/_rels/drawing1.xml.rels"], "xlsx has 14 chart parts and a drawing");
+  ok(/drawing\+xml/.test(Buffer.from(files["[Content_Types].xml"]).toString()) && /drawingml\.chart\+xml/.test(Buffer.from(files["[Content_Types].xml"]).toString()), "content types list drawing and charts");
+  let bad = 0; for (const [f, data] of Object.entries(files)) if (/\.(xml|rels)$/.test(f)) { const p = join(tmp, f.replace(/[\/\[\]]/g, "_")); writeFileSync(p, data); try { execFileSync("xmllint", ["--noout", p], { stdio: "pipe" }); } catch (e) { bad++; console.log("xml error in", f, String(e.stderr).slice(0, 200)); } }
+  ok(bad === 0, "every XML part is well formed (xmllint)");
+  writeFileSync(join(tmp, "charts.xlsx"), bytes);
+  const b2 = new Book(); const res = await importInto(b2, bytes.buffer, "c.xlsx"); const got = b2.sheets[0].charts;
+  ok(got.length === 14 && res.skippedCharts === 0, "14 charts read back: " + got.length);
+  types.forEach((t, i) => { const a = sh.charts[i], c = got[i]; if (!c) return;
+    ok(c.type === t && c.title === a.title && (t === "pie" || t === "donut" || (c.xTitle === a.xTitle && c.yTitle === a.yTitle)) && c.legend === a.legend && c.labels === a.labels, `round trip ${t}: type, title, axis titles, legend, labels` + (c.type !== t ? " got " + c.type : ""));
+    ok(Math.abs(c.x - a.x) <= 1 && Math.abs(c.y - a.y) <= 1 && Math.abs(c.w - a.w) <= 1 && Math.abs(c.h - a.h) <= 1, `round trip ${t}: position and size ` + [c.x, c.y, c.w, c.h] + " vs " + [a.x, a.y, a.w, a.h]);
+    ok(c.ref.r1 === 0 && c.ref.r2 === 5 && c.ref.c1 === 0 && c.ref.c2 === (t === "pie" || t === "donut" ? 1 : 3) && c.header && !c.byRows, `round trip ${t}: data range ` + JSON.stringify(c.ref));
+  });
+  ok(got[3].colors[0] === "#112233", "custom colour kept");
+  const d1 = chartData(b2, b2.sheets[0], got[0]); ok(d1.series.length === 2 && d1.series[1].name === "Second", "read-back chart plots the same series");
+  ok(b2.cell(b2.sheets[0], 2, 1).text === "18.5", "cells intact beside charts");
+  // series in rows, chart on another sheet, row insert moves the range, snapshot, duplicate sheet
+  const bk3 = new Book(); const s1 = bk3.sh; bk3.addSheet(); const s2 = bk3.sheets[1]; bk3.active = 0;
+  [["", "Q1", "Q2", "Q3"], ["North", 4, 6, 8], ["South", 3, 5, 9]].forEach((row, r) => row.forEach((v, c) => v !== "" && bk3.setRaw(s1, r, c, String(v))));
+  const cr = newChart(bk3, s1, { r1: 0, c1: 0, r2: 2, c2: 3 }, "line", { x: 0, y: 0, w: 800, h: 600 }); ok(cr.byRows && cr.header, "wide range defaults to series in rows with a header");
+  const dr = chartData(bk3, s1, cr); ok(dr.series.length === 2 && dr.series[0].name === "North" && dr.cats.join() === "Q1,Q2,Q3", "series in rows: names and labels " + dr.cats);
+  cr.dataSheet = s1.name; s2.charts.push(cr); s1.charts = [];
+  const by3 = await exportXlsx(bk3), b5 = new Book(); await importInto(b5, by3.buffer, "d.xlsx");
+  const c5 = b5.sheets[1].charts[0]; ok(c5 && c5.dataSheet === "Sheet1" && c5.byRows && c5.header && c5.type === "line", "chart on another sheet: data sheet and rows kept " + JSON.stringify(c5 && [c5.dataSheet, c5.byRows, c5.header]));
+  M.insertRows(bk3, s1, 0, 2); const own = newChart(bk3, s1, { r1: 2, c1: 0, r2: 4, c2: 3 }, "column", { x: 0, y: 0, w: 800, h: 600 }); s1.charts.push(own); M.insertRows(bk3, s1, 0, 3); ok(own.ref.r1 === 5 && own.ref.r2 === 7, "inserting rows moves the chart data range");
+  const bs = new Book(); bs.restore(bk3.snapshot()); ok(bs.sheets[0].charts.length === 1 && bs.sheets[1].charts.length === 1, "snapshot (undo and autosave) keeps charts");
+  bk3.duplicateSheet(0); ok(bk3.sheets[1].charts.length === 1 && bk3.sheets[1].charts[0].id !== own.id, "duplicating a sheet copies charts with new ids");
+  // drawing runs on a stub canvas without error for every type
+  const calls = []; const ctx = new Proxy({}, { get: (t, k) => (k === "measureText" ? () => ({ width: 30 }) : typeof k === "string" ? (...a) => { calls.push(k); } : undefined), set: () => true });
+  let drew = 0; for (const c of sh.charts) { try { drawChart(ctx, c.w, c.h, c, chartData(bk, sh, c), { bg: "#fff", text: "#000", muted: "#666", grid: "#eee", axis: "#ccc" }); drew++; } catch (e) { console.log("draw error", c.type, e.message); } }
+  ok(drew === 14, "renderer draws all 14 types without error");
+  console.log("saved sample:", join(tmp, "charts.xlsx"));
 }
 console.log(fail ? `\n${fail} FAILED` : "\nAll passed"); process.exit(fail ? 1 : 0);

@@ -34,7 +34,7 @@ async function suite(name, type) {
     ok(m.docW <= m.vw, `${w}x${h}: page has no horizontal overflow`); ok(Math.abs(m.topW - m.vw) < 1, `${w}x${h}: top bar is full width`);
     ok(await N(() => { const m = document.getElementById('menubar'); return m.scrollWidth <= m.clientWidth + 1 && document.querySelectorAll('#menubar button').length === 9 && m.lastElementChild.getBoundingClientRect().right <= innerWidth; }), `${w}x${h}: all 9 menus visible in the top row`);
     const labels = await N(() => [...document.querySelectorAll("#toolbar [aria-label]")].map((e) => e.getAttribute("aria-label")));
-    for (const need of ["Sort A to Z", "Filter", "AutoSum", "Merge cells", "Number format", "Borders", "Align top", "Align middle", "Align bottom"]) ok(labels.includes(need), `${w}x${h}: toolbar has ${need}`);
+    for (const need of ["Sort A to Z", "Filter", "AutoSum", "Merge cells", "Number format", "Borders", "Align top", "Align middle", "Align bottom", "Insert chart"]) ok(labels.includes(need), `${w}x${h}: toolbar has ${need}`);
   }
   await page.setViewportSize({ width: 1180, height: 820 });
 
@@ -162,6 +162,79 @@ async function suite(name, type) {
   await N(() => __numera.book.patch(__numera.book.sh, { r1: 0, c1: 0, r2: 0, c2: 0 }, { fmt: "0" })); await sel(0, 0); await N(() => __numera.grid.cb.select()); ok((await N(() => document.querySelector('#toolbar select[aria-label="Number format"]').value)) === "General", "even if a numeric code is left on the text cell");
   await put(2, 0, "=1/0"); await put(3, 0, "=foo(1)"); await put(4, 0, "=NA()"); await put(5, 0, "=A1+1"); await put(6, 0, "=Sheet9!A1");
   const errs2 = await N(() => [2, 3, 4, 5, 6].map((r) => __numera.book.cell(__numera.book.sh, r, 0).text)); ok(errs2.every((t) => /^#(NAME\?|VALUE!|DIV\/0!|REF!|N\/A)$/.test(t)), "only spreadsheet error codes: " + errs2.join(" "));
+
+  // ---- charts
+  {
+  await reset(); await page.setViewportSize({ width: 1180, height: 820 });
+  await N(() => { const b = __numera.book, s = b.sh; [["Date", "Number", "Name"], ["5dec26", 12, "Rent"], ["6dec26", 18, "Power"], ["7dec26", 9, "Water"], ["8dec26", 25, "Food"]].forEach((row, r) => row.forEach((v, c) => b.setRaw(s, r, c, String(v)))); __numera.grid.relayout(); __numera.grid.selectRange({ r1: 0, c1: 0, r2: 4, c2: 2 }); });
+  await page.click('#menubar button:has-text("Insert")'); await page.hover('.menu button:has-text("Chart")'); await page.click(".menu[data-depth='1'] button:has-text('Column')");
+  await page.waitForSelector(".chart");
+  const px = (sel) => N((s) => { const cv = document.querySelector(s); const d = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data; const set = new Set(); for (let i = 0; i < d.length; i += 4 * 97) set.add(d[i] + "," + d[i + 1] + "," + d[i + 2]); return set.size; }, sel);
+  ok(await N(() => __numera.book.sh.charts.length === 1 && __numera.book.sh.charts[0].type === "column"), "Insert, Chart, Column adds a chart");
+  ok((await px(".chart canvas")) > 4, "the chart is drawn (not blank)");
+  ok(await N(() => document.getElementById("side").classList.contains("open") && !document.querySelector(".chartpanel").hidden), "the chart editor opens in the Properties sidebar");
+  const cd = await N(() => { const c = __numera.book.sh.charts[0]; const d = __numera.book.sh; return { ref: JSON.stringify(c.ref), header: c.header, byRows: c.byRows, legend: c.legend }; });
+  ok(cd.ref === '{"r1":0,"c1":0,"r2":4,"c2":2}' && cd.header && !cd.byRows && cd.legend === "none", "chart reads the selected range: " + JSON.stringify(cd));
+  const zs = await N(() => { const cs = (s) => +getComputedStyle(document.querySelector(s)).zIndex; const top = document.querySelector(".top").getBoundingClientRect(), ch = document.querySelector(".chart").getBoundingClientRect(); return { chart: cs(".chart"), top: cs(".top"), menu: cs("#menu-layer"), chartTop: ch.top, topBottom: top.bottom, blur: getComputedStyle(document.querySelector(".top")).backdropFilter }; });
+  ok(zs.chart < zs.top && zs.menu < zs.top && zs.chartTop >= zs.topBottom && (zs.blur === "none" || zs.blur === ""), "chart and menus sit below the top bar and never cover it " + JSON.stringify(zs));
+  // move and resize with the mouse
+  let box = await page.locator(".chart").boundingBox(); const x0 = await N(() => __numera.book.sh.charts[0].x), y0 = await N(() => __numera.book.sh.charts[0].y);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 30, { steps: 5 }); await page.mouse.up();
+  let c1 = await N(() => ({ x: __numera.book.sh.charts[0].x, y: __numera.book.sh.charts[0].y, w: __numera.book.sh.charts[0].w }));
+  ok(Math.abs(c1.x - (x0 + 60)) <= 2 && Math.abs(c1.y - (y0 + 30)) <= 2, `mouse drag moves the chart (${x0},${y0}) to (${c1.x},${c1.y})`);
+  await N(() => __numera.undo()); ok(await N(() => __numera.book.sh.charts[0].x) === x0, "undo puts the chart back");
+  await N(() => __numera.redo()); ok(await N(() => __numera.book.sh.charts[0].x) === c1.x, "redo moves it again");
+  await N(() => { const c = __numera.book.sh.charts[0]; c.x = 20; c.y = 120; c.w = 320; c.h = 220; __numera.grid.relayout(); }); box = await page.locator(".chart").boundingBox(); await page.locator(".chart").click({ position: { x: 30, y: 30 } }); // select
+  const h = await page.locator(".chart.sel .ch-h[data-d=se]").boundingBox(); await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2); await page.mouse.down(); await page.mouse.move(h.x + 80, h.y + 50, { steps: 4 }); await page.mouse.up();
+  const c2 = await N(() => ({ w: __numera.book.sh.charts[0].w, h: __numera.book.sh.charts[0].h })); ok(Math.abs(c2.w - (box.width + 80 - h.width / 2)) <= 8 && c2.w > box.width, `corner handle resizes the chart (${Math.round(box.width)} to ${c2.w})`);
+  // finger and Pencil (pointer events with pointerType touch and pen)
+  const ptr = (kind, type, dx, dy, id) => N(([kind, type, dx, dy, id]) => { const el = document.querySelector(".chart"), r = el.getBoundingClientRect(); const e = new PointerEvent("pointer" + kind, { pointerId: id, pointerType: type, isPrimary: true, bubbles: true, cancelable: true, button: 0, buttons: kind === "up" ? 0 : 1, clientX: r.x + r.width / 2 + dx, clientY: r.y + r.height / 2 + dy }); el.dispatchEvent(e); }, [kind, type, dx, dy, id]);
+  await N(() => __numera.grid.selectChart(null)); let xs = await N(() => __numera.book.sh.charts[0].x);
+  await ptr("down", "touch", 0, 0, 7); await ptr("move", "touch", 40, 0, 7); await ptr("up", "touch", 40, 0, 7);
+  ok(await N(() => __numera.grid.selChart !== null) && (await N(() => __numera.book.sh.charts[0].x)) === xs, "a finger on an unselected chart selects it and does not move it (the sheet can still scroll)");
+  await ptr("down", "touch", 0, 0, 8); await ptr("move", "touch", 40, 20, 8); await ptr("up", "touch", 40, 20, 8);
+  ok(Math.abs((await N(() => __numera.book.sh.charts[0].x)) - (xs + 40)) <= 2, "a second finger drag moves the selected chart");
+  await N(() => __numera.grid.selectChart(null)); xs = await N(() => __numera.book.sh.charts[0].x);
+  await ptr("down", "pen", 0, 0, 9); await ptr("move", "pen", -30, 0, 9); await ptr("up", "pen", -30, 0, 9);
+  ok(Math.abs((await N(() => __numera.book.sh.charts[0].x)) - (xs - 30)) <= 2, "Apple Pencil drag moves the chart at once");
+  // live data
+  const sig0 = await N(() => document.querySelector(".chart canvas").toDataURL().length + ":" + document.querySelector(".chart canvas").toDataURL().slice(-60));
+  await N(() => __numera.mutate(() => __numera.book.setRaw(__numera.book.sh, 1, 1, "40"))); const sig1 = await N(() => document.querySelector(".chart canvas").toDataURL().length + ":" + document.querySelector(".chart canvas").toDataURL().slice(-60));
+  ok(sig0 !== sig1, "the chart redraws when a cell value changes");
+  // every type through the editor
+  const types = ["column", "stackedColumn", "stackedColumn100", "bar", "stackedBar", "line", "lineMarkers", "area", "stackedArea", "pie", "donut", "scatter", "combo", "radar"];
+  await N(() => __numera.grid.selectChart(__numera.book.sh.charts[0].id));
+  for (const t of types) { await page.selectOption('.chartpanel select[aria-label="Chart type"]', t); ok((await N(() => __numera.book.sh.charts[0].type)) === t && (await px(".chart canvas")) > 3, `editor: type ${t} draws`); }
+  await page.selectOption('.chartpanel select[aria-label="Chart type"]', "column");
+  await page.fill('.chartpanel input[aria-label="Title"]', "Costs"); await page.dispatchEvent('.chartpanel input[aria-label="Title"]', "change");
+  await page.fill('.chartpanel input[aria-label="Horizontal axis title"]', "Day"); await page.dispatchEvent('.chartpanel input[aria-label="Horizontal axis title"]', "change");
+  await page.fill('.chartpanel input[aria-label="Vertical axis title"]', "Amount"); await page.dispatchEvent('.chartpanel input[aria-label="Vertical axis title"]', "change");
+  await page.selectOption('.chartpanel select[aria-label="Legend position"]', "right"); await page.setChecked('.chartpanel label:has-text("Data labels") input', true); await page.setChecked('.chartpanel label:has-text("Gridlines") input', false);
+  await page.selectOption('.chartpanel select[aria-label="Chart style"]', "outline");
+  const ed = await N(() => { const c = __numera.book.sh.charts[0]; return [c.title, c.xTitle, c.yTitle, c.legend, c.labels, c.grid, c.style].join("|"); }); ok(ed === "Costs|Day|Amount|right|true|false|outline", "editor sets title, axis titles, legend, labels, gridlines, style: " + ed);
+  await N(() => __numera.undo()); ok(await N(() => __numera.book.sh.charts[0].style) === "solid", "each editor change is one undo step"); await N(() => __numera.redo());
+  await page.fill('.chartpanel input[aria-label="Data range"]', "A1:B5"); await page.press('.chartpanel input[aria-label="Data range"]', "Enter");
+  ok(await N(() => __numera.book.sh.charts[0].ref.c2) === 1, "data range edit applies");
+  await page.selectOption('.chartpanel select[aria-label="Series in"]', "rows"); ok(await N(() => __numera.book.sh.charts[0].byRows), "series in rows"); await page.selectOption('.chartpanel select[aria-label="Series in"]', "cols");
+  await page.setChecked('.chartpanel label:has-text("First row as header") input', false); ok(await N(() => !__numera.book.sh.charts[0].header), "first row as header off"); await page.setChecked('.chartpanel label:has-text("First row as header") input', true);
+  await N(() => { const i = document.querySelector('.chartpanel input[aria-label="Colour 1"]'); i.value = "#e4577d"; i.dispatchEvent(new Event("input", { bubbles: true })); i.dispatchEvent(new Event("change", { bubbles: true })); });
+  ok(await N(() => __numera.book.sh.charts[0].colors[0]) === "#E4577D", "series colour can be changed");
+  // duplicate, copy and paste, delete, undo
+  await N(() => __numera.grid.scroller.focus()); await page.keyboard.press("Control+d"); ok(await N(() => __numera.book.sh.charts.length) === 2, "Cmd or Ctrl+D duplicates the chart");
+  await page.keyboard.press("Control+c"); await page.keyboard.press("Control+v"); await page.waitForTimeout(200); ok(await N(() => __numera.book.sh.charts.length) === 3, "copy and paste adds a chart");
+  await page.keyboard.press("Delete"); ok(await N(() => __numera.book.sh.charts.length) === 2, "Delete removes the selected chart"); await N(() => __numera.undo()); ok(await N(() => __numera.book.sh.charts.length) === 3, "undo brings the deleted chart back");
+  await N(() => __numera.grid.selectChart(__numera.book.sh.charts[0].id)); await page.click(".chartpanel button:has-text('Delete chart')"); ok(await N(() => __numera.book.sh.charts.length) === 2, "Delete chart button");
+  // snapshot (autosave), file round trip, print
+  const snap = await N(() => JSON.parse(__numera.book.snapshot()).sheets[0].ch.length); ok(snap === 2, "autosave snapshot holds the charts");
+  const rt = await N(async () => { const b = await __numera.exportBytes(); const f = new File([b], "t.xlsx"); await __numera.loadFile(f, null); return __numera.book.sh.charts.map((c) => c.type + ":" + c.title); });
+  ok(rt.length === 2 && rt[0].startsWith("column:Costs"), "save to .xlsx and open again keeps the charts " + rt);
+  const pp = await N(() => { const pages = __numera.pagesFor({}); return pages.map((p) => p.querySelectorAll("img").length).reduce((a, b) => a + b, 0); }); ok(pp >= 2, "print pages include the charts (" + pp + " images)");
+  await N(() => __numera.grid.setTheme(true)); await page.waitForTimeout(100);
+  ok(await N(() => { const cv = document.querySelector(".chart canvas"); const d = cv.getContext("2d").getImageData(2, 2, 1, 1).data; return d[0] === 11 && d[1] === 16 && d[2] === 32; }), "dark theme chart uses Midnight"); await N(() => __numera.grid.setTheme(false));
+  await page.setViewportSize({ width: 834, height: 1112 }); await page.waitForTimeout(150);
+  ok(await N(() => { const tb = document.getElementById("toolbar"); return tb.scrollWidth <= tb.clientWidth; }), "834x1112: toolbar still fits with the chart button");
+  await page.setViewportSize({ width: 1180, height: 820 });
+  }
   ok(errs.length === 0, "no page errors " + errs.join("; "));
   await b.close();
 }

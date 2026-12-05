@@ -1,4 +1,5 @@
 // .xlsx read/write through the vendored ExcelJS (MIT). Styles, number formats, merges, formulas and sizes round trip.
+import { addCharts, readCharts } from "./chartxml.js";
 import { Book, SheetMeta, Style, Edge, LineStyle, Side, errCode, newMeta, colName, colIndex, DEF_COL, DEF_ROW } from "./model.js";
 declare const ExcelJS: any;
 declare const HyperFormula: any;
@@ -21,10 +22,11 @@ const edgeIn = (e: any): Edge | undefined => { if (!e?.style || !LINES[e.style])
 const edgeOut = (e: Edge) => ({ style: e.s, color: argb(e.c ?? "#1E2438") });
 const looksParsable = (s: string) => /^[\s=+\-.$€£₱%\d]/.test(s) || /^(true|false)$/i.test(s.trim()) || /\d.*[/:-].*\d/.test(s);
 
-export async function importInto(book: Book, buf: ArrayBuffer, fileName: string) {
+/** Returns how many charts in the file could not be read (a kind this app does not draw). */
+export async function importInto(book: Book, buf: ArrayBuffer, fileName: string): Promise<{ skippedCharts: number }> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buf);
-  const data: Record<string, any[][]> = {}; const metas: SheetMeta[] = []; const names: string[] = [];
+  const data: Record<string, any[][]> = {}; const metas: SheetMeta[] = []; const names: string[] = []; const orig = new Map<string, SheetMeta>();
   wb.eachSheet((ws: any) => {
     if (ws.state && ws.state !== "visible") return;
     let name = String(ws.name).slice(0, 31); while (names.includes(name)) name += "_"; names.push(name);
@@ -84,12 +86,15 @@ export async function importInto(book: Book, buf: ArrayBuffer, fileName: string)
     const v0 = (ws.views && ws.views[0]) || {}; if (v0.state === "frozen") { m.freezeC = v0.xSplit || 0; m.freezeR = v0.ySplit || 0; }
     for (let r = 0; r < rows.length; r++) if (rows[r]) for (let c = 0; c < rows[r].length; c++) if (rows[r][c] === undefined) rows[r][c] = null;
     for (let r = 0; r < rows.length; r++) rows[r] = rows[r] ?? [];
-    data[name] = rows; metas.push(m);
+    data[name] = rows; metas.push(m); orig.set(String(ws.name), m);
   });
   if (!metas.length) { data["Sheet1"] = []; metas.push(newMeta(-1, "Sheet1")); }
   book.hf = HyperFormula.buildFromSheets(data, { licenseKey: "gpl-v3", dateFormats: ["MM/DD/YYYY", "MM/DD/YY", "YYYY-MM-DD", "D MMM YYYY"], timeFormats: ["hh:mm", "hh:mm:ss.sss"] });
   metas.forEach((m) => (m.id = book.hf.getSheetId(m.name)));
   book.sheets = metas; book.active = 0; book.name = fileName;
+  const rc = readCharts(new Uint8Array(buf), (n) => orig.get(n));
+  for (const f of rc.found) { const m = orig.get(f.sheet)!; if (f.chart.dataSheet) f.chart.dataSheet = orig.get(f.chart.dataSheet)?.name ?? f.chart.dataSheet; m.charts.push(f.chart); }
+  return { skippedCharts: rc.skipped };
 }
 
 export async function exportXlsx(book: Book): Promise<Uint8Array> {
@@ -122,5 +127,5 @@ export async function exportXlsx(book: Book): Promise<Uint8Array> {
     for (const r of sh.hidden) ws.getRow(r + 1).hidden = true;
     for (const m of sh.merges) ws.mergeCells(m.r1 + 1, m.c1 + 1, m.r2 + 1, m.c2 + 1);
   }
-  return new Uint8Array(await wb.xlsx.writeBuffer());
+  return addCharts(new Uint8Array(await wb.xlsx.writeBuffer()), book);
 }

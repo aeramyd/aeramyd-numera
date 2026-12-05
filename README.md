@@ -205,7 +205,7 @@ On your device only. Numera autosaves the open workbook in your browser's own st
 <details>
 <summary><strong>Can it open Excel files?</strong></summary>
 
-It opens and saves .xlsx files, and it imports and exports CSV. Styles, number formats, merged cells, formulas, frozen panes and column and row sizes round trip. Charts, images, pivot tables, conditional formatting, data validation, comments and hyperlinks are not supported yet, so they are not kept when you save. Keep the original file if it uses them. The older .xls format is not supported. Numera is not affiliated with Microsoft.
+It opens and saves .xlsx files, and it imports and exports CSV. Styles, number formats, merged cells, formulas, frozen panes and column and row sizes round trip. Charts (14 types) are saved and read. Images, pivot tables, conditional formatting, data validation, comments and hyperlinks are not supported yet, so they are not kept when you save. Keep the original file if it uses them. The older .xls format is not supported. Numera is not affiliated with Microsoft.
 </details>
 
 <details>

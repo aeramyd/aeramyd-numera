@@ -2,6 +2,11 @@
 import { APP_VERSION, DONATE_URL, GITHUB_URL, ABOUT_TAGLINE } from "./config.js";
 import { Book, Rng, Style, ColFilter, LineStyle, BorderKind, addrName, rngName, parseRange, norm, region, insertRows, deleteRows, insertCols, deleteCols, sortRange, hasHeader, colName, applyBorders, afApply, afClear, afActive, colKind, FILTER_OPS, DEF_COL, DEF_ROW } from "./model.js";
 import { Grid } from "./grid.js";
+import { Chart, ChartType, newChartId } from "./model.js";
+import { CHART_TYPES, newChart, chartData } from "./charts.js";
+import { ChartPanel } from "./chartpanel.js";
+import { HW, HH } from "./chartview.js";
+import { toAnchor } from "./chartxml.js";
 import { FORMAT_PRESETS, formatValue } from "./numfmt.js";
 import { ICON } from "./icons.js";
 import { h, openMenu, closeMenus, dialog, askText, confirmDlg, toast, MenuItem, setMenuNav, menuIsOpen } from "./ui.js";
@@ -26,11 +31,14 @@ let editingNow = false;
 // ---------------------------------------------------------------- grid
 const grid = new Grid($("grid"), book, {
   select: () => refreshUI(),
+  chartSelect: () => { if (grid.selChart && !sideOpen()) { $("side").classList.add("open"); if (!sideBuilt) buildSide(); grid.resize(); } refreshUI(); },
+  chartChanged: (before) => pushUndo(before),
+  chartOpen: () => { if (!sideOpen()) { $("side").classList.add("open"); if (!sideBuilt) buildSide(); grid.resize(); } refreshUI(); },
   commit: (r, c, text) => mutate(() => book.setRaw(book.sh, r, c, text)),
   validate: (text) => book.formulaProblem(text),
   notify: (msg) => toast(msg, 4200),
   key: (e) => shortcut(e),
-  clear: () => clearContents(),
+  clear: () => (grid.selChart ? chartDelete() : clearContents()),
   fill: (src, dst) => fillRange(src, dst),
   resized: () => { markDirty(); },
   editing: (on) => { editingNow = on; if (!on) { assist.reset(); refreshUI(); } else stats(); },
@@ -92,6 +100,8 @@ function rangeTSV(g: Rng): string {
   return rows.join("\n");
 }
 function doCopy(cut: boolean, e?: ClipboardEvent) {
+  if (grid.selChart) { chartCopy(cut, e); return; }
+  chartClip = null;
   const g = sel(); const tsv = rangeTSV(g);
   const styles = new Map<string, Style>(); eachCell(g, (r, c) => { const s = book.style(book.sh, r, c); if (s) styles.set(r - g.r1 + "," + (c - g.c1), { ...s }); });
   const A = { sheet: book.sh.id, row: g.r1, col: g.c1 }, B = { sheet: book.sh.id, row: g.r2, col: g.c2 };
@@ -123,6 +133,7 @@ function externalPaste(text: string) {
   grid.selectRange({ r1: r0, c1: c0, r2: r0 + rows.length - 1, c2: c0 + Math.max(...rows.map((r) => r.length)) - 1 });
 }
 function doPaste(text: string | null, valuesOnly = false) {
+  if (chartClip && (text === null || text.startsWith(CHART_MARK))) { chartPaste(); return; }
   if (text !== null && clip && text.replace(/\r/g, "") === clip.tsv) { internalPaste(valuesOnly); return; }
   if (text === null && clip) { internalPaste(valuesOnly); return; }
   if (text) externalPaste(text);
@@ -132,7 +143,7 @@ document.addEventListener("cut", (e) => { if (isGridTarget(e)) doCopy(true, e); 
 document.addEventListener("paste", (e) => { if (isGridTarget(e)) { e.preventDefault(); doPaste(e.clipboardData?.getData("text/plain") ?? ""); } });
 function isGridTarget(e: Event) { const t = e.target as HTMLElement; return !editingNow && !(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) && !document.querySelector(".scrim"); }
 async function menuPaste(valuesOnly = false) {
-  try { const t = await navigator.clipboard.readText(); doPaste(t, valuesOnly); } catch { if (clip) internalPaste(valuesOnly); else toast("Use Ctrl+V or Cmd+V to paste."); }
+  try { const t = await navigator.clipboard.readText(); doPaste(t, valuesOnly); } catch { if (chartClip) chartPaste(); else if (clip) internalPaste(valuesOnly); else toast("Use Ctrl+V or Cmd+V to paste."); }
 }
 
 // ---------------------------------------------------------------- fill
@@ -214,7 +225,7 @@ function dispatch(e: KeyboardEvent, scopes: Sc["scope"][]): boolean {
   return false;
 }
 /** Grid focused, not editing: every shortcut that has a runner. */
-function shortcut(e: KeyboardEvent): boolean { return dispatch(e, ["global", "grid", "edit"]); }
+function shortcut(e: KeyboardEvent): boolean { if (grid.selChart && chartKey(e)) return true; return dispatch(e, ["global", "grid", "edit"]); }
 /** Anywhere outside dialogs: file, find, go to, sheets, command search. Undo and redo stay native inside text fields. */
 document.addEventListener("keydown", (e) => {
   if (document.querySelector(".scrim") || e.isComposing) return;
@@ -258,7 +269,7 @@ async function loadFile(file: File, handle: any) {
     undoStack.length = 0; redoStack.length = 0;
     if (/\.csv$/i.test(file.name)) {
       const rows = parseCSV(await file.text()); book.reset(); rows.forEach((row, r) => row.forEach((v, c) => { if (v !== "") book.setRaw(book.sh, r, c, v); })); book.name = file.name.replace(/\.csv$/i, ".xlsx");
-    } else await importInto(book, await file.arrayBuffer(), file.name);
+    } else { const r = await importInto(book, await file.arrayBuffer(), file.name); if (r.skippedCharts) setTimeout(() => toast(r.skippedCharts + (r.skippedCharts === 1 ? " chart in this file is a kind Numera cannot show, so it was left out." : " charts in this file are a kind Numera cannot show, so they were left out."), 6000), 1200); }
     fileHandle = handle; sheetSel.clear(); ($("docname") as HTMLInputElement).value = book.name; afterSheetChange();
     lastSavedFile = true; savedLabel = handle ? "Opened " + file.name : "Opened " + file.name + ". Saved on this device"; $("savestate").textContent = savedLabel; autosave();
     if (!handle && canSaveInPlace === false) toast("Opened. Use File, Save a copy to save your changes.");
@@ -497,7 +508,7 @@ const PRINT_KEY = "numera.print";
 const loadPrint = (): PrintOpts => { try { return { ...DEFAULT_PRINT, ...JSON.parse(localStorage.getItem(PRINT_KEY) || "{}") }; } catch { return { ...DEFAULT_PRINT }; } };
 async function doPrint(o: PrintOpts) {
   const sh = book.sh, u = book.used(sh), g = sel();
-  const range: Rng = o.selectionOnly && (g.r1 !== g.r2 || g.c1 !== g.c2) ? g : sh.printArea ?? { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) };
+  const range: Rng = o.selectionOnly && (g.r1 !== g.r2 || g.c1 !== g.c2) ? g : sh.printArea ?? chartExtent(sh, { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) });
   const pages = buildPages(book, sh, range, o); if (!pages.length || (!u.rows && !u.cols)) { toast("There is nothing to print."); return; }
   $("print-root").replaceChildren(...pages);
   let st = document.getElementById("print-page"); if (!st) { st = document.createElement("style"); st.id = "print-page"; document.head.append(st); }
@@ -530,6 +541,59 @@ function aboutDialog() {
     h("p", {}, "Built with HyperFormula (GPL-3.0), ExcelJS (MIT) and Inter (SIL OFL). Your files never leave your device.")), buttons: [{ label: "Close", primary: true }] });
 }
 
+
+// ---------------------------------------------------------------- charts
+let chartClip: Chart | null = null, chartClipFrom = ""; const CHART_MARK = "Æramyd chart";
+const selChart = (): Chart | undefined => book.sh.charts.find((c) => c.id === grid.selChart);
+function pushUndo(before: string) { undoStack.push(before); if (undoStack.length > 60) undoStack.shift(); redoStack.length = 0; markDirty(); refreshUI(); }
+function chartItems(): MenuItem[] { return CHART_TYPES.map((t) => ({ label: t.label, run: () => chartInsert(t.type) })); }
+/** Print range grown to include charts that sit past the used cells. */
+function chartExtent(sh: typeof book.sh, g: Rng): Rng {
+  const o = { ...g }; for (const c of sh.charts) { o.r2 = Math.max(o.r2, toAnchor(sh, c.y + c.h - 1, "row").i); o.c2 = Math.max(o.c2, toAnchor(sh, c.x + c.w - 1, "col").i); } return o;
+}
+function chartInsert(type: ChartType) {
+  if (grid.editing && !grid.endEdit(true, 0, 0)) return;
+  const z = grid.zoom, view = { x: grid.sx / z, y: grid.sy / z, w: (grid.W - HW) / z, h: (grid.H - HH) / z };
+  const ch = newChart(book, book.sh, sel(), type, view);
+  if (!chartData(book, book.sh, ch).series.length) { toast("Select cells that contain numbers, then insert a chart."); return; }
+  const px = (a: Float64Array, i: number) => a[Math.min(i, a.length - 1)] / z; // sheet pixels of a column or row edge
+  const right = px(grid.colX, ch.ref.c2 + 1) + 24;
+  if (right + ch.w <= view.x + view.w) { ch.x = Math.round(right); ch.y = Math.round(Math.max(view.y + 20, px(grid.rowY, ch.ref.r1))); }
+  else { ch.x = Math.round(view.x + 24); ch.y = Math.round(px(grid.rowY, ch.ref.r2 + 1) + 24); }
+  mutate(() => { book.sh.charts.push(ch); });
+  const bottom = HH + (ch.y + ch.h) * z - grid.sy; if (bottom > grid.H) grid.scroller.scrollTop += bottom - grid.H + 16;
+  grid.selectChart(ch.id);
+}
+/** One undo step: change the selected chart. */
+function chartEdit(fn: (c: Chart) => void) { const c = selChart(); if (c) mutate(() => fn(c)); }
+let liveBefore: string | null = null;
+/** Typing in a chart field: update at once, and make one undo step when the field commits. */
+function chartLive(fn: (c: Chart) => void, commit: boolean) {
+  const c = selChart(); if (!c) return;
+  if (!commit) { if (liveBefore === null) liveBefore = book.snapshot(); fn(c); markDirty(); grid.cv.render(); }
+  else if (liveBefore !== null) { const b = liveBefore; liveBefore = null; pushUndo(b); }
+}
+function chartDelete() { const id = grid.selChart; if (!id) return; mutate(() => { book.sh.charts = book.sh.charts.filter((c) => c.id !== id); }); grid.selectChart(null); grid.scroller.focus({ preventScroll: true }); }
+function chartPlace(src: Chart, from: string) {
+  const n: Chart = { ...JSON.parse(JSON.stringify(src)), id: newChartId() }; n.x += 24; n.y += 24; src.x += 24; src.y += 24;
+  if (from !== book.sh.name && !n.dataSheet) n.dataSheet = from;
+  mutate(() => { book.sh.charts.push(n); }); grid.selectChart(n.id);
+}
+function chartDuplicate() { const c = selChart(); if (c) chartPlace({ ...c }, book.sh.name); }
+function chartCopy(cut: boolean, e?: ClipboardEvent) {
+  const c = selChart(); if (!c) return; chartClip = JSON.parse(JSON.stringify(c)); chartClipFrom = book.sh.name; clip = null; grid.ants = null; grid.draw();
+  const t = CHART_MARK + " " + c.id; if (e?.clipboardData) { e.clipboardData.setData("text/plain", t); e.preventDefault(); } else navigator.clipboard?.writeText(t).catch(() => {});
+  if (cut) chartDelete();
+}
+function chartPaste() { if (chartClip) chartPlace(chartClip, chartClipFrom); }
+function chartKey(e: KeyboardEvent): boolean {
+  const mod = e.metaKey || e.ctrlKey;
+  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); chartDelete(); return true; }
+  if (e.key === "Escape") { e.preventDefault(); grid.selectChart(null); return true; }
+  if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") { e.preventDefault(); chartDuplicate(); return true; }
+  return false;
+}
+
 // ---------------------------------------------------------------- menus
 type Menu = { name: string; items: () => MenuItem[] };
 const menus: Menu[] = [
@@ -551,6 +615,7 @@ const menus: Menu[] = [
     { label: "Zoom in", run: () => setZoom(grid.zoom + 0.1) }, { label: "Zoom out", run: () => setZoom(grid.zoom - 0.1) }, { label: "Zoom 100%", run: () => setZoom(1) } ] },
   { name: "Insert", items: () => [
     { label: "Function...", run: functionDialog }, { label: "AutoSum", key: keyOf("autosum"), run: autoSum }, { sep: true },
+    { label: "Chart", sub: chartItems() }, { sep: true },
     { label: "Row above", key: keyOf("ins"), run: () => structure("rows", "before") }, { label: "Row below", run: () => structure("rows", "after") },
     { label: "Column left", run: () => structure("cols", "before") }, { label: "Column right", run: () => structure("cols", "after") }, { sep: true },
     { label: "New sheet", key: keyOf("sheet-new"), run: newSheet } ] },
@@ -674,6 +739,7 @@ function colorPicker(kind: "color" | "fill", icon: string, label: string) {
   return b;
 }
 function bordersBtn() { const b = toolBtn(ICON.borders, "Borders", () => {}); b.onclick = (e) => { e.stopPropagation(); openMenu(b.getBoundingClientRect(), bordersItems()); }; b.setAttribute("aria-haspopup", "menu"); return b; }
+function chartBtn() { const b = toolBtn(ICON.chart, "Insert chart", () => {}); b.onclick = (e) => { e.stopPropagation(); openMenu(b.getBoundingClientRect(), chartItems()); }; b.setAttribute("aria-haspopup", "menu"); return b; }
 function buildToolbar() {
   const t = $("toolbar"); t.replaceChildren();
   const vs = () => h("span", { class: "vs" });
@@ -693,19 +759,20 @@ function buildToolbar() {
     toolBtn(ICON.bottom, "Align bottom", () => applyStyle({ v: cur().v === "bottom" ? undefined : "bottom" }), { pressed: () => cur().v === "bottom" }),
     toolBtn(ICON.wrap, "Wrap text", () => applyStyle({}, "wrap"), { pressed: () => !!cur().wrap }), toolBtn(ICON.merge, "Merge cells", mergeToggle, { pressed: () => !!book.mergeAt(book.sh, grid.ar, grid.ac) }), vs(),
     nf, toolBtn("", "Percent", () => applyStyle({ fmt: "0%" }), { text: "%" }), toolBtn("", "More decimals", () => decimals(1), { text: "+.0" }), toolBtn("", "Fewer decimals", () => decimals(-1), { text: "−.0" }), vs(),
-    toolBtn(ICON.sort, "Sort A to Z", () => sortSel(true)), toolBtn(ICON.filter, "Filter", toggleFilter, { pressed: () => !!book.sh.af }), vs(), toolBtn(ICON.sigma, "AutoSum", autoSum));
+    toolBtn(ICON.sort, "Sort A to Z", () => sortSel(true)), toolBtn(ICON.filter, "Filter", toggleFilter, { pressed: () => !!book.sh.af }), vs(), toolBtn(ICON.sigma, "AutoSum", autoSum), chartBtn());
 }
 function decimals(d: number) {
   const f = cur().fmt; let fmt = f && f !== "General" ? f : "0"; const m = /0\.(0+)/.exec(fmt);
   if (d > 0) fmt = m ? fmt.replace(/0\.(0+)/, "0." + m[1] + "0") : fmt.replace(/0(?!.*0)/, "0.0"); else if (m) fmt = m[1].length > 1 ? fmt.replace(/0\.(0+)/, "0." + m[1].slice(1)) : fmt.replace(/0\.0/, "0");
   if (!/[0#]/.test(fmt)) fmt = "0.0"; applyStyle({ fmt });
 }
-let sideBuilt = false;
+let sideBuilt = false, chartPanel: ChartPanel | null = null;
 const sideOpen = () => $("side").classList.contains("open");
 function toggleSide(force?: boolean) { const on = force ?? !sideOpen(); $("side").classList.toggle("open", on); localStorage.setItem("numera.side", on ? "1" : "0"); if (on && !sideBuilt) buildSide(); grid.resize(); refreshUI(); }
 function section(title: string, ...kids: Node[]) { return h("details", { class: "sec", open: "" }, h("summary", {}, title), ...kids); }
 function buildSide() {
   sideBuilt = true; const s = $("side"); s.replaceChildren(h("div", { class: "shead" }, "Properties", h("button", { class: "tb", "aria-label": "Close panel", onclick: () => toggleSide(false), html: ICON.close })));
+  chartPanel = new ChartPanel({ book, grid, edit: chartEdit, live: chartLive, duplicate: chartDuplicate, remove: chartDelete, toast: (m) => toast(m), section }); s.append(chartPanel.el);
   const toggles = (items: [string, string, () => void, () => boolean, string?][]) => h("div", { class: "row" }, ...items.map(([ic, lb, run, pr, cls]) => toolBtn(ic, lb, run, { pressed: pr, cls, text: ic.startsWith("<svg") ? undefined : ic })));
   const fs = select(FONTS.map((f) => [f, f]), "wide", "Font", (v) => applyStyle({ font: v === "Inter" ? undefined : v }), () => cur().font ?? "Inter");
   const sz = select(SIZES.map((x) => [String(x), String(x)]), "", "Font size", (v) => applyStyle({ size: +v === 12 ? undefined : +v }), () => String(cur().size ?? 12));
@@ -729,6 +796,7 @@ function buildRail() {
 
 // ---------------------------------------------------------------- refresh
 function refreshUI() {
+  grid.cv.render(); chartPanel?.sync();
   const g = sel(); nameEl.value = rngName(g);
   if (!grid.editing) formulaEl.value = book.raw(book.sh.id, grid.ar, grid.ac);
   refreshers.forEach((f) => f()); stats();
@@ -832,5 +900,5 @@ async function boot() {
 function seedDemo() { /* a blank sheet is the right first impression */ }
 const w = window as any; w.__numera = { book, grid, mutate, setZoom, undo, redo, loadFile, exportBytes, undoStack, redoStack,
   /** For tests: how many printed pages the sheet makes with these options. */
-  pagesFor: (o: Partial<PrintOpts>) => { const u = book.used(book.sh); return buildPages(book, book.sh, { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) }, { ...DEFAULT_PRINT, ...o }); } };
+  pagesFor: (o: Partial<PrintOpts>) => { const u = book.used(book.sh); return buildPages(book, book.sh, chartExtent(book.sh, { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) }), { ...DEFAULT_PRINT, ...o }); } };
 boot();

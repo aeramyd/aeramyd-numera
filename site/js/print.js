@@ -1,4 +1,6 @@
 import { DEF_COL, DEF_ROW, colName } from "./model.js";
+import { chartImage } from "./charts.js";
+import { toAnchor } from "./chartxml.js";
 export const PAPER = { A4: [793.7, 1122.5], A3: [1122.5, 1587.4], Letter: [816, 1056], Legal: [816, 1344] };
 export const MARGINS = { normal: { t: 72, b: 72, l: 67, r: 67 }, narrow: { t: 24, b: 24, l: 24, r: 24 }, wide: { t: 96, b: 96, l: 96, r: 96 } };
 export const DEFAULT_PRINT = { paper: "A4", landscape: false, fitWidth: true, margin: "normal", gridlines: false, headings: false, repeatHeader: false, selectionOnly: false };
@@ -47,6 +49,20 @@ export function buildPages(book, sh, g, o) {
     const repeat = o.repeatHeader && P.rows.length > 1 && rowPx[0] < availH / 2;
     measureCtx ??= document.createElement("canvas").getContext("2d");
     const empty = (r, c) => { const v = book.value(sh.id, r, c); return v === null || v === undefined; };
+    const cx = [0], cy = [0];
+    colPx.forEach((w) => cx.push(cx[cx.length - 1] + w));
+    rowPx.forEach((w) => cy.push(cy[cy.length - 1] + w));
+    const mapAxis = (px, axis, end) => {
+        const a = toAnchor(sh, px, axis), lst = axis === "col" ? colsI : rowsI, arr = axis === "col" ? cx : cy, lo = axis === "col" ? g.c1 : g.r1, hi = axis === "col" ? g.c2 : g.r2;
+        if (a.i > hi)
+            return end ? arr[arr.length - 1] : null;
+        if (a.i < lo)
+            return end ? null : 0;
+        const idx = lst.findIndex((v) => v >= a.i);
+        return idx < 0 ? arr[arr.length - 1] : arr[idx] + (lst[idx] === a.i ? (a.off / 9525) * k : 0);
+    };
+    const placed = sh.charts.map((ch) => ({ ch, X: mapAxis(ch.x, "col", false), X2: mapAxis(ch.x + ch.w, "col", true), Y: mapAxis(ch.y, "row", false), Y2: mapAxis(ch.y + ch.h, "row", true), src: "" }))
+        .filter((p) => p.X !== null && p.X2 !== null && p.Y !== null && p.Y2 !== null && p.X2 > p.X && p.Y2 > p.Y);
     const pages = [];
     for (const pg of P.pages) {
         const [ca, cb] = P.cols[pg.col], [ra, rb] = P.rows[pg.row];
@@ -116,6 +132,20 @@ export function buildPages(book, sh, g, o) {
                 continue;
             place(idx, y);
             y += rowPx[idx];
+        }
+        const px0 = cx[ca], px1 = cx[cb + 1], py0 = cy[ra], py1 = cy[rb + 1], baseY = (o.headings ? HEAD_H : 0) + (repeat && pg.row > 0 ? rowPx[0] : 0);
+        for (const p of placed) {
+            if (p.X2 <= px0 || p.X >= px1 || p.Y2 <= py0 || p.Y >= py1)
+                continue;
+            p.src ||= chartImage(book, sh, p.ch, 2);
+            const clip = document.createElement("div");
+            clip.style.cssText = `position:absolute;left:${o.headings ? HEAD_W : 0}px;top:${baseY}px;width:${px1 - px0}px;height:${py1 - py0}px;overflow:hidden`;
+            const img = document.createElement("img");
+            img.src = p.src;
+            img.alt = p.ch.title || "Chart";
+            img.style.cssText = `position:absolute;left:${p.X - px0}px;top:${p.Y - py0}px;width:${p.X2 - p.X}px;height:${p.Y2 - p.Y}px;-webkit-print-color-adjust:exact;print-color-adjust:exact`;
+            clip.append(img);
+            box.append(clip);
         }
         pages.push(page);
     }

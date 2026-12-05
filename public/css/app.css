@@ -206,3 +206,26 @@ button{cursor:pointer}
 .afitem input{width:16px;height:16px;accent-color:var(--iris);flex:none}.aft{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.afn{color:var(--fg2);font-size:12px}
 .affoot{display:flex;justify-content:flex-end;gap:8px;padding:6px 4px 2px}
 .coffee-pane{display:flex;flex-direction:column;gap:10px}
+
+/* charts on the sheet and the chart editor. Overlays stay below the top bar (z-index 100). */
+.chart{position:absolute;z-index:2;box-sizing:border-box;border:1px solid var(--line2);background:var(--bg);border-radius:2px;touch-action:pan-x pan-y;user-select:none;-webkit-user-select:none}
+.chart canvas{display:block;pointer-events:none}
+.chart.sel{outline:2px solid var(--iris);outline-offset:-1px;cursor:move;touch-action:none}
+.ch-h{display:none;position:absolute;width:10px;height:10px;box-sizing:border-box;background:var(--bg);border:2px solid var(--iris);border-radius:50%;touch-action:none}
+.ch-h::before{content:"";position:absolute;inset:-12px}
+.chart.sel .ch-h{display:block}
+.ch-h[data-d=nw]{left:-5px;top:-5px;cursor:nwse-resize}.ch-h[data-d=n]{left:calc(50% - 5px);top:-5px;cursor:ns-resize}.ch-h[data-d=ne]{right:-5px;top:-5px;cursor:nesw-resize}
+.ch-h[data-d=e]{right:-5px;top:calc(50% - 5px);cursor:ew-resize}.ch-h[data-d=se]{right:-5px;bottom:-5px;cursor:nwse-resize}.ch-h[data-d=s]{left:calc(50% - 5px);bottom:-5px;cursor:ns-resize}
+.ch-h[data-d=sw]{left:-5px;bottom:-5px;cursor:nesw-resize}.ch-h[data-d=w]{left:-5px;top:calc(50% - 5px);cursor:ew-resize}
+.shead.sub{font-size:14px;padding:10px 16px;background:var(--bg2)}
+.cfield{display:block;margin-top:10px;font-size:12px;color:var(--fg2)}
+.cfield>span{display:block;margin-bottom:4px}
+.ctext{width:100%;height:var(--tap);border:1px solid var(--line2);border-radius:7px;padding:0 8px;background:var(--bg);color:var(--fg);font-size:13px}
+.chartpanel .chk{display:flex;gap:8px;align-items:center;margin:10px 0 0;font-size:13px}
+.chartpanel .chk input{width:18px;height:18px;accent-color:var(--iris)}
+.chartpanel .btn.small{margin-top:10px}
+.chcolors .sw{border:1px solid var(--line2)}
+.chactions{display:flex;gap:8px;padding:14px 16px}
+.chactions .btn{flex:1}
+@media print{.chart{display:none}}
+.btn.danger{color:#C23B3B}

@@ -18,8 +18,19 @@ export type Side = "t" | "b" | "l" | "r";
 export interface ColFilter { vals?: string[]; cond?: { op: string; a: string; b?: string } }
 /** AutoFilter: r1 is the header row; the arrows sit in the header cells of columns c1..c2. */
 export interface AutoFilter { r1: number; c1: number; r2: number; c2: number; cols: Record<number, ColFilter> }
+export type ChartType = "column" | "stackedColumn" | "stackedColumn100" | "bar" | "stackedBar" | "line" | "lineMarkers" | "area" | "stackedArea" | "pie" | "donut" | "scatter" | "combo" | "radar";
+/** A chart on a sheet. x, y, w, h are sheet pixels at 100% zoom, measured from the top left of cell A1. */
+export interface Chart {
+  id: string; type: ChartType; x: number; y: number; w: number; h: number;
+  ref: Rng; dataSheet?: string; byRows: boolean; header: boolean;
+  title: string; xTitle: string; yTitle: string; legend: "none" | "top" | "bottom" | "left" | "right"; labels: boolean; grid: boolean;
+  /** Colour overrides per series (or slice); "" keeps the default palette colour. */
+  colors: string[]; style: "solid" | "outline" | "mono";
+}
+export const newChartId = () => "c" + Math.random().toString(36).slice(2, 9);
 export interface SheetMeta {
   id: number; name: string;
+  charts: Chart[];
   styles: Map<string, Style>;
   merges: Rng[];
   colW: Record<number, number>; rowH: Record<number, number>;
@@ -47,7 +58,7 @@ export function parseRange(s: string): Rng | null {
 export const norm = (a: Rng): Rng => ({ r1: Math.min(a.r1, a.r2), c1: Math.min(a.c1, a.c2), r2: Math.max(a.r1, a.r2), c2: Math.max(a.c1, a.c2) });
 
 export function newMeta(id: number, name: string): SheetMeta {
-  return { id, name, styles: new Map(), merges: [], colW: {}, rowH: {}, hidden: new Set(), freezeR: 0, freezeC: 0, af: null, afh: new Set() };
+  return { id, name, charts: [], styles: new Map(), merges: [], colW: {}, rowH: {}, hidden: new Set(), freezeR: 0, freezeC: 0, af: null, afh: new Set() };
 }
 
 const HF_CONFIG = { licenseKey: "gpl-v3", useColumnIndex: false, maxRows: 100000, maxColumns: 1000, dateFormats: ["MM/DD/YYYY", "MM/DD/YY", "YYYY-MM-DD", "D MMM YYYY"], timeFormats: ["hh:mm", "hh:mm:ss.sss"] };
@@ -167,7 +178,9 @@ export class Book {
   }
   renameSheet(i: number, name: string): boolean {
     name = name.trim(); if (!name || this.sheets.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase()) || /[\\/?*[\]:]/.test(name)) return false;
-    this.hf.renameSheet(this.sheets[i].id, name); this.sheets[i].name = name; return true;
+    const old = this.sheets[i].name; this.hf.renameSheet(this.sheets[i].id, name); this.sheets[i].name = name;
+    for (const sh of this.sheets) for (const c of sh.charts) if ((c.dataSheet ?? sh.name) === old) c.dataSheet = name === sh.name ? undefined : name;
+    return true;
   }
   removeSheet(i: number) {
     if (this.sheets.length < 2) return;
@@ -180,6 +193,7 @@ export class Book {
     const m = newMeta(id, nm); m.styles = new Map([...s.styles].map(([k, v]) => [k, { ...v }])); m.merges = s.merges.map((g) => ({ ...g }));
     m.colW = { ...s.colW }; m.rowH = { ...s.rowH }; m.freezeR = s.freezeR; m.freezeC = s.freezeC; m.hidden = new Set(s.hidden); m.afh = new Set(s.afh);
     m.af = s.af ? JSON.parse(JSON.stringify(s.af)) : null; m.tabColor = s.tabColor; m.printArea = s.printArea ? { ...s.printArea } : null;
+    m.charts = s.charts.map((c) => ({ ...JSON.parse(JSON.stringify(c)), id: newChartId() }));
     this.sheets.splice(i + 1, 0, m); this.active = i + 1;
   }
   moveSheet(i: number, to: number) { if (to < 0 || to >= this.sheets.length) return; const [s] = this.sheets.splice(i, 1); this.sheets.splice(to, 0, s); this.active = to; }
@@ -190,7 +204,7 @@ export class Book {
       name: this.name, active: this.active,
       sheets: this.sheets.map((s) => ({
         name: s.name, cells: this.hf.getSheetSerialized(s.id), styles: [...s.styles], merges: s.merges, colW: s.colW, rowH: s.rowH,
-        hidden: [...s.hidden], fr: s.freezeR, fc: s.freezeC, af: s.af, afh: [...s.afh], tc: s.tabColor ?? null, pa: s.printArea ?? null,
+        hidden: [...s.hidden], fr: s.freezeR, fc: s.freezeC, af: s.af, afh: [...s.afh], tc: s.tabColor ?? null, pa: s.printArea ?? null, ch: s.charts,
       })),
     });
   }
@@ -202,7 +216,7 @@ export class Book {
     this.sheets = d.sheets.map((s: any) => {
       const m = newMeta(this.hf.getSheetId(s.name), s.name);
       m.styles = new Map((s.styles as [string, any][]).map(([k, v]) => [k, upgradeStyle(v)])); m.merges = s.merges; m.colW = s.colW; m.rowH = s.rowH; m.hidden = new Set(s.hidden); m.freezeR = s.fr; m.freezeC = s.fc;
-      m.af = s.af ?? null; m.afh = new Set(s.afh ?? []); m.tabColor = s.tc ?? undefined; m.printArea = s.pa ?? null;
+      m.af = s.af ?? null; m.afh = new Set(s.afh ?? []); m.tabColor = s.tc ?? undefined; m.printArea = s.pa ?? null; m.charts = s.ch ?? [];
       return m;
     });
     this.name = d.name; this.active = Math.min(d.active ?? 0, this.sheets.length - 1);
@@ -313,6 +327,11 @@ export function shiftMeta(sh: SheetMeta, axis: "row" | "col", at: number, n: num
     if (!sp) sh.af = null; else {
       if (axis === "row") { af.r1 = sp[0]; af.r2 = sp[1]; } else { af.c1 = sp[0]; af.c2 = sp[1]; const nc: Record<number, ColFilter> = {}; for (const [k, v] of Object.entries(af.cols)) { const a = mapIdx(+k); if (a !== null) nc[a] = v; } af.cols = nc; }
     }
+  }
+  for (const ch of sh.charts) { // the data range follows inserted and deleted rows and columns
+    if (ch.dataSheet && ch.dataSheet !== sh.name) continue;
+    const sp = axis === "row" ? spanAfter(ch.ref.r1, ch.ref.r2, at, n) : spanAfter(ch.ref.c1, ch.ref.c2, at, n);
+    if (sp) { if (axis === "row") { ch.ref.r1 = sp[0]; ch.ref.r2 = sp[1]; } else { ch.ref.c1 = sp[0]; ch.ref.c2 = sp[1]; } }
   }
   const ms: Rng[] = [];
   for (const m of sh.merges) {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+- Charts. Insert, Chart (or the chart button at the end of the toolbar) turns the selected cells into a chart: Column, Stacked column, 100% stacked column, Bar, Stacked bar, Line, Line with markers, Area, Stacked area, Pie, Donut, Scatter, Combo (column + line) and Radar.
+- Move a chart by dragging it and resize it from the handles (mouse, finger or Apple Pencil: a finger first selects, then drags, so the sheet still scrolls). Charts update live when cells change. Delete, Cmd or Ctrl+D duplicates, copy and paste, undo and redo.
+- Chart editor in the Properties sidebar: chart type, data range, series in columns or rows, first row as header, title, axis titles, legend position, data labels, gridlines, colours and chart style (Solid, Outline, Single colour).
+- Default palette of six colours, Iris first, readable on light and dark. No gradients, no 3D. Chart menus and the editor sit below the top bar.
+- .xlsx: charts are saved as real Excel charts (DrawingML, written with the vendored fflate, MIT) and charts in files you open are read. Charts of a kind Numera cannot draw (bubble, stock, surface, 3D) are left out and Numera says so. Excel formatting that Numera does not model (fonts, secondary axes, trendlines) is dropped when you save.
+- Print and PDF include the charts. Autosave on the device keeps them. A chart's data range follows rows and columns that you insert or delete.
+- New vendored file: `vendor/fflate.min.js` (fflate 0.8.2, MIT).
+
 ## 1.1.5
 - iPad top blur (iPadOS 27 draws a system blur over the top of Home Screen apps): status bar style stays "default" with viewport-fit=cover; theme-color and the manifest theme_color match the top bar; the top bar is in the HTML on first paint, sticky at top 0, fully opaque (no backdrop-filter, no gradient, opacity 1), with env(safe-area-inset-top) padding; an invisible fixed 11px strip (class remove-blur, first in body, standalone only, colour follows the theme) covers the edge; menus, dialogs, the filter dropdown and the coffee card all sit below the top bar and are kept clear of its edge; overscroll-behavior none on the page and the grid; 100dvh. To get this, delete the icon from the Home Screen and add it again.
 - Compact layout: three rows (top bar 40px, toolbar 40px, formula bar 32px) and a one-row footer (28px) with tabs, status and zoom. Smaller buttons and narrower dropdowns. Every toolbar button is visible with no horizontal scrolling: one line at 1180 wide, wrapped onto a second line in portrait (834 wide).

@@ -1,4 +1,4 @@
-export const APP_VERSION = "1.1.5";
+export const APP_VERSION = "1.2.0";
 export const DONATE_URL = "https://paypal.me/aeramyd";
 export const GITHUB_URL = "https://github.com/aeramyd";
 export const ABOUT_TAGLINE = "is this tool useful for you? grab me a coffee :)";

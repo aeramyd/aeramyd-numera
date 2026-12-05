@@ -1,6 +1,11 @@
 import { APP_VERSION, DONATE_URL, GITHUB_URL, ABOUT_TAGLINE } from "./config.js";
 import { Book, addrName, rngName, parseRange, region, insertRows, deleteRows, insertCols, deleteCols, sortRange, hasHeader, colName, applyBorders, afApply, afClear, afActive, colKind, FILTER_OPS, DEF_COL, DEF_ROW } from "./model.js";
 import { Grid } from "./grid.js";
+import { newChartId } from "./model.js";
+import { CHART_TYPES, newChart, chartData } from "./charts.js";
+import { ChartPanel } from "./chartpanel.js";
+import { HW, HH } from "./chartview.js";
+import { toAnchor } from "./chartxml.js";
 import { FORMAT_PRESETS, formatValue } from "./numfmt.js";
 import { ICON } from "./icons.js";
 import { h, openMenu, closeMenus, dialog, askText, confirmDlg, toast, setMenuNav, menuIsOpen } from "./ui.js";
@@ -21,11 +26,24 @@ let clip = null;
 let editingNow = false;
 const grid = new Grid($("grid"), book, {
     select: () => refreshUI(),
+    chartSelect: () => { if (grid.selChart && !sideOpen()) {
+        $("side").classList.add("open");
+        if (!sideBuilt)
+            buildSide();
+        grid.resize();
+    } refreshUI(); },
+    chartChanged: (before) => pushUndo(before),
+    chartOpen: () => { if (!sideOpen()) {
+        $("side").classList.add("open");
+        if (!sideBuilt)
+            buildSide();
+        grid.resize();
+    } refreshUI(); },
     commit: (r, c, text) => mutate(() => book.setRaw(book.sh, r, c, text)),
     validate: (text) => book.formulaProblem(text),
     notify: (msg) => toast(msg, 4200),
     key: (e) => shortcut(e),
-    clear: () => clearContents(),
+    clear: () => (grid.selChart ? chartDelete() : clearContents()),
     fill: (src, dst) => fillRange(src, dst),
     resized: () => { markDirty(); },
     editing: (on) => { editingNow = on; if (!on) {
@@ -139,6 +157,11 @@ function rangeTSV(g) {
     return rows.join("\n");
 }
 function doCopy(cut, e) {
+    if (grid.selChart) {
+        chartCopy(cut, e);
+        return;
+    }
+    chartClip = null;
     const g = sel();
     const tsv = rangeTSV(g);
     const styles = new Map();
@@ -208,6 +231,10 @@ function externalPaste(text) {
     grid.selectRange({ r1: r0, c1: c0, r2: r0 + rows.length - 1, c2: c0 + Math.max(...rows.map((r) => r.length)) - 1 });
 }
 function doPaste(text, valuesOnly = false) {
+    if (chartClip && (text === null || text.startsWith(CHART_MARK))) {
+        chartPaste();
+        return;
+    }
     if (text !== null && clip && text.replace(/\r/g, "") === clip.tsv) {
         internalPaste(valuesOnly);
         return;
@@ -234,7 +261,9 @@ async function menuPaste(valuesOnly = false) {
         doPaste(t, valuesOnly);
     }
     catch {
-        if (clip)
+        if (chartClip)
+            chartPaste();
+        else if (clip)
             internalPaste(valuesOnly);
         else
             toast("Use Ctrl+V or Cmd+V to paste.");
@@ -391,7 +420,8 @@ function dispatch(e, scopes) {
     }
     return false;
 }
-function shortcut(e) { return dispatch(e, ["global", "grid", "edit"]); }
+function shortcut(e) { if (grid.selChart && chartKey(e))
+    return true; return dispatch(e, ["global", "grid", "edit"]); }
 document.addEventListener("keydown", (e) => {
     if (document.querySelector(".scrim") || e.isComposing)
         return;
@@ -474,8 +504,11 @@ async function loadFile(file, handle) {
                 book.setRaw(book.sh, r, c, v); }));
             book.name = file.name.replace(/\.csv$/i, ".xlsx");
         }
-        else
-            await importInto(book, await file.arrayBuffer(), file.name);
+        else {
+            const r = await importInto(book, await file.arrayBuffer(), file.name);
+            if (r.skippedCharts)
+                setTimeout(() => toast(r.skippedCharts + (r.skippedCharts === 1 ? " chart in this file is a kind Numera cannot show, so it was left out." : " charts in this file are a kind Numera cannot show, so they were left out."), 6000), 1200);
+        }
         fileHandle = handle;
         sheetSel.clear();
         $("docname").value = book.name;
@@ -994,7 +1027,7 @@ catch {
 } };
 async function doPrint(o) {
     const sh = book.sh, u = book.used(sh), g = sel();
-    const range = o.selectionOnly && (g.r1 !== g.r2 || g.c1 !== g.c2) ? g : sh.printArea ?? { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) };
+    const range = o.selectionOnly && (g.r1 !== g.r2 || g.c1 !== g.c2) ? g : sh.printArea ?? chartExtent(sh, { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) });
     const pages = buildPages(book, sh, range, o);
     if (!pages.length || (!u.rows && !u.cols)) {
         toast("There is nothing to print.");
@@ -1036,6 +1069,120 @@ void MARGINS;
 function aboutDialog() {
     dialog({ title: "About Æramyd Numera", body: h("div", {}, h("p", { style: { color: "var(--fg)" } }, "A free spreadsheet that opens and saves .xlsx files. It works offline, has no accounts and no ads. Version " + APP_VERSION + "."), h("p", {}, ABOUT_TAGLINE), h("a", { class: "btn primary about-coffee", href: DONATE_URL, target: "_blank", rel: "noopener" }, h("span", { html: ICON.coffee }), "Grab me a coffee"), coffeeHidden ? h("p", {}, h("button", { class: "btn small", type: "button", onclick: () => { setCoffeeHidden(false); toast("Coffee button is back"); } }, "Show coffee button again")) : null, h("p", {}, "An app by Æramyd. Source code is GPL-3.0 and on ", h("a", { href: GITHUB_URL, target: "_blank", rel: "noopener" }, "GitHub"), "."), h("p", {}, "Built with HyperFormula (GPL-3.0), ExcelJS (MIT) and Inter (SIL OFL). Your files never leave your device.")), buttons: [{ label: "Close", primary: true }] });
 }
+let chartClip = null, chartClipFrom = "";
+const CHART_MARK = "Æramyd chart";
+const selChart = () => book.sh.charts.find((c) => c.id === grid.selChart);
+function pushUndo(before) { undoStack.push(before); if (undoStack.length > 60)
+    undoStack.shift(); redoStack.length = 0; markDirty(); refreshUI(); }
+function chartItems() { return CHART_TYPES.map((t) => ({ label: t.label, run: () => chartInsert(t.type) })); }
+function chartExtent(sh, g) {
+    const o = { ...g };
+    for (const c of sh.charts) {
+        o.r2 = Math.max(o.r2, toAnchor(sh, c.y + c.h - 1, "row").i);
+        o.c2 = Math.max(o.c2, toAnchor(sh, c.x + c.w - 1, "col").i);
+    }
+    return o;
+}
+function chartInsert(type) {
+    if (grid.editing && !grid.endEdit(true, 0, 0))
+        return;
+    const z = grid.zoom, view = { x: grid.sx / z, y: grid.sy / z, w: (grid.W - HW) / z, h: (grid.H - HH) / z };
+    const ch = newChart(book, book.sh, sel(), type, view);
+    if (!chartData(book, book.sh, ch).series.length) {
+        toast("Select cells that contain numbers, then insert a chart.");
+        return;
+    }
+    const px = (a, i) => a[Math.min(i, a.length - 1)] / z;
+    const right = px(grid.colX, ch.ref.c2 + 1) + 24;
+    if (right + ch.w <= view.x + view.w) {
+        ch.x = Math.round(right);
+        ch.y = Math.round(Math.max(view.y + 20, px(grid.rowY, ch.ref.r1)));
+    }
+    else {
+        ch.x = Math.round(view.x + 24);
+        ch.y = Math.round(px(grid.rowY, ch.ref.r2 + 1) + 24);
+    }
+    mutate(() => { book.sh.charts.push(ch); });
+    const bottom = HH + (ch.y + ch.h) * z - grid.sy;
+    if (bottom > grid.H)
+        grid.scroller.scrollTop += bottom - grid.H + 16;
+    grid.selectChart(ch.id);
+}
+function chartEdit(fn) { const c = selChart(); if (c)
+    mutate(() => fn(c)); }
+let liveBefore = null;
+function chartLive(fn, commit) {
+    const c = selChart();
+    if (!c)
+        return;
+    if (!commit) {
+        if (liveBefore === null)
+            liveBefore = book.snapshot();
+        fn(c);
+        markDirty();
+        grid.cv.render();
+    }
+    else if (liveBefore !== null) {
+        const b = liveBefore;
+        liveBefore = null;
+        pushUndo(b);
+    }
+}
+function chartDelete() { const id = grid.selChart; if (!id)
+    return; mutate(() => { book.sh.charts = book.sh.charts.filter((c) => c.id !== id); }); grid.selectChart(null); grid.scroller.focus({ preventScroll: true }); }
+function chartPlace(src, from) {
+    const n = { ...JSON.parse(JSON.stringify(src)), id: newChartId() };
+    n.x += 24;
+    n.y += 24;
+    src.x += 24;
+    src.y += 24;
+    if (from !== book.sh.name && !n.dataSheet)
+        n.dataSheet = from;
+    mutate(() => { book.sh.charts.push(n); });
+    grid.selectChart(n.id);
+}
+function chartDuplicate() { const c = selChart(); if (c)
+    chartPlace({ ...c }, book.sh.name); }
+function chartCopy(cut, e) {
+    const c = selChart();
+    if (!c)
+        return;
+    chartClip = JSON.parse(JSON.stringify(c));
+    chartClipFrom = book.sh.name;
+    clip = null;
+    grid.ants = null;
+    grid.draw();
+    const t = CHART_MARK + " " + c.id;
+    if (e?.clipboardData) {
+        e.clipboardData.setData("text/plain", t);
+        e.preventDefault();
+    }
+    else
+        navigator.clipboard?.writeText(t).catch(() => { });
+    if (cut)
+        chartDelete();
+}
+function chartPaste() { if (chartClip)
+    chartPlace(chartClip, chartClipFrom); }
+function chartKey(e) {
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        chartDelete();
+        return true;
+    }
+    if (e.key === "Escape") {
+        e.preventDefault();
+        grid.selectChart(null);
+        return true;
+    }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        chartDuplicate();
+        return true;
+    }
+    return false;
+}
 const menus = [
     { name: "File", items: () => [
             { label: "New", key: keyOf("new"), run: newFile }, { label: "Open...", key: keyOf("open"), run: openFile }, { sep: true },
@@ -1058,6 +1205,7 @@ const menus = [
         ] },
     { name: "Insert", items: () => [
             { label: "Function...", run: functionDialog }, { label: "AutoSum", key: keyOf("autosum"), run: autoSum }, { sep: true },
+            { label: "Chart", sub: chartItems() }, { sep: true },
             { label: "Row above", key: keyOf("ins"), run: () => structure("rows", "before") }, { label: "Row below", run: () => structure("rows", "after") },
             { label: "Column left", run: () => structure("cols", "before") }, { label: "Column right", run: () => structure("cols", "after") }, { sep: true },
             { label: "New sheet", key: keyOf("sheet-new"), run: newSheet }
@@ -1247,6 +1395,7 @@ function colorPicker(kind, icon, label) {
     return b;
 }
 function bordersBtn() { const b = toolBtn(ICON.borders, "Borders", () => { }); b.onclick = (e) => { e.stopPropagation(); openMenu(b.getBoundingClientRect(), bordersItems()); }; b.setAttribute("aria-haspopup", "menu"); return b; }
+function chartBtn() { const b = toolBtn(ICON.chart, "Insert chart", () => { }); b.onclick = (e) => { e.stopPropagation(); openMenu(b.getBoundingClientRect(), chartItems()); }; b.setAttribute("aria-haspopup", "menu"); return b; }
 function buildToolbar() {
     const t = $("toolbar");
     t.replaceChildren();
@@ -1255,7 +1404,7 @@ function buildToolbar() {
         customFormatDialog();
     else
         applyStyle({ fmt: v === "General" ? undefined : v }); }, shownFmt);
-    t.append(toolBtn(ICON.undo, "Undo", undo), toolBtn(ICON.redo, "Redo", redo), vs(), select(FONTS.map((f) => [f, f]), "font", "Font", (v) => applyStyle({ font: v === "Inter" ? undefined : v }), () => cur().font ?? "Inter"), select(SIZES.map((s) => [String(s), String(s)]), "size", "Font size", (v) => applyStyle({ size: +v === 12 ? undefined : +v }), () => String(cur().size ?? 12)), vs(), toolBtn("", "Bold", () => applyStyle({}, "b"), { pressed: () => !!cur().b, text: "B" }), toolBtn("", "Italic", () => applyStyle({}, "i"), { pressed: () => !!cur().i, cls: "i", text: "I" }), toolBtn("", "Underline", () => applyStyle({}, "u"), { pressed: () => !!cur().u, cls: "u", text: "U" }), vs(), colorPicker("color", ICON.textColor, "Text colour"), colorPicker("fill", ICON.fillColor, "Fill colour"), bordersBtn(), vs(), toolBtn(ICON.left, "Align left", () => applyStyle({ h: cur().h === "left" ? undefined : "left" }), { pressed: () => cur().h === "left" }), toolBtn(ICON.center, "Align centre", () => applyStyle({ h: cur().h === "center" ? undefined : "center" }), { pressed: () => cur().h === "center" }), toolBtn(ICON.right, "Align right", () => applyStyle({ h: cur().h === "right" ? undefined : "right" }), { pressed: () => cur().h === "right" }), toolBtn(ICON.top, "Align top", () => applyStyle({ v: cur().v === "top" ? undefined : "top" }), { pressed: () => cur().v === "top" }), toolBtn(ICON.middle, "Align middle", () => applyStyle({ v: cur().v === "middle" ? undefined : "middle" }), { pressed: () => cur().v === "middle" }), toolBtn(ICON.bottom, "Align bottom", () => applyStyle({ v: cur().v === "bottom" ? undefined : "bottom" }), { pressed: () => cur().v === "bottom" }), toolBtn(ICON.wrap, "Wrap text", () => applyStyle({}, "wrap"), { pressed: () => !!cur().wrap }), toolBtn(ICON.merge, "Merge cells", mergeToggle, { pressed: () => !!book.mergeAt(book.sh, grid.ar, grid.ac) }), vs(), nf, toolBtn("", "Percent", () => applyStyle({ fmt: "0%" }), { text: "%" }), toolBtn("", "More decimals", () => decimals(1), { text: "+.0" }), toolBtn("", "Fewer decimals", () => decimals(-1), { text: "−.0" }), vs(), toolBtn(ICON.sort, "Sort A to Z", () => sortSel(true)), toolBtn(ICON.filter, "Filter", toggleFilter, { pressed: () => !!book.sh.af }), vs(), toolBtn(ICON.sigma, "AutoSum", autoSum));
+    t.append(toolBtn(ICON.undo, "Undo", undo), toolBtn(ICON.redo, "Redo", redo), vs(), select(FONTS.map((f) => [f, f]), "font", "Font", (v) => applyStyle({ font: v === "Inter" ? undefined : v }), () => cur().font ?? "Inter"), select(SIZES.map((s) => [String(s), String(s)]), "size", "Font size", (v) => applyStyle({ size: +v === 12 ? undefined : +v }), () => String(cur().size ?? 12)), vs(), toolBtn("", "Bold", () => applyStyle({}, "b"), { pressed: () => !!cur().b, text: "B" }), toolBtn("", "Italic", () => applyStyle({}, "i"), { pressed: () => !!cur().i, cls: "i", text: "I" }), toolBtn("", "Underline", () => applyStyle({}, "u"), { pressed: () => !!cur().u, cls: "u", text: "U" }), vs(), colorPicker("color", ICON.textColor, "Text colour"), colorPicker("fill", ICON.fillColor, "Fill colour"), bordersBtn(), vs(), toolBtn(ICON.left, "Align left", () => applyStyle({ h: cur().h === "left" ? undefined : "left" }), { pressed: () => cur().h === "left" }), toolBtn(ICON.center, "Align centre", () => applyStyle({ h: cur().h === "center" ? undefined : "center" }), { pressed: () => cur().h === "center" }), toolBtn(ICON.right, "Align right", () => applyStyle({ h: cur().h === "right" ? undefined : "right" }), { pressed: () => cur().h === "right" }), toolBtn(ICON.top, "Align top", () => applyStyle({ v: cur().v === "top" ? undefined : "top" }), { pressed: () => cur().v === "top" }), toolBtn(ICON.middle, "Align middle", () => applyStyle({ v: cur().v === "middle" ? undefined : "middle" }), { pressed: () => cur().v === "middle" }), toolBtn(ICON.bottom, "Align bottom", () => applyStyle({ v: cur().v === "bottom" ? undefined : "bottom" }), { pressed: () => cur().v === "bottom" }), toolBtn(ICON.wrap, "Wrap text", () => applyStyle({}, "wrap"), { pressed: () => !!cur().wrap }), toolBtn(ICON.merge, "Merge cells", mergeToggle, { pressed: () => !!book.mergeAt(book.sh, grid.ar, grid.ac) }), vs(), nf, toolBtn("", "Percent", () => applyStyle({ fmt: "0%" }), { text: "%" }), toolBtn("", "More decimals", () => decimals(1), { text: "+.0" }), toolBtn("", "Fewer decimals", () => decimals(-1), { text: "−.0" }), vs(), toolBtn(ICON.sort, "Sort A to Z", () => sortSel(true)), toolBtn(ICON.filter, "Filter", toggleFilter, { pressed: () => !!book.sh.af }), vs(), toolBtn(ICON.sigma, "AutoSum", autoSum), chartBtn());
 }
 function decimals(d) {
     const f = cur().fmt;
@@ -1269,7 +1418,7 @@ function decimals(d) {
         fmt = "0.0";
     applyStyle({ fmt });
 }
-let sideBuilt = false;
+let sideBuilt = false, chartPanel = null;
 const sideOpen = () => $("side").classList.contains("open");
 function toggleSide(force) { const on = force ?? !sideOpen(); $("side").classList.toggle("open", on); localStorage.setItem("numera.side", on ? "1" : "0"); if (on && !sideBuilt)
     buildSide(); grid.resize(); refreshUI(); }
@@ -1278,6 +1427,8 @@ function buildSide() {
     sideBuilt = true;
     const s = $("side");
     s.replaceChildren(h("div", { class: "shead" }, "Properties", h("button", { class: "tb", "aria-label": "Close panel", onclick: () => toggleSide(false), html: ICON.close })));
+    chartPanel = new ChartPanel({ book, grid, edit: chartEdit, live: chartLive, duplicate: chartDuplicate, remove: chartDelete, toast: (m) => toast(m), section });
+    s.append(chartPanel.el);
     const toggles = (items) => h("div", { class: "row" }, ...items.map(([ic, lb, run, pr, cls]) => toolBtn(ic, lb, run, { pressed: pr, cls, text: ic.startsWith("<svg") ? undefined : ic })));
     const fs = select(FONTS.map((f) => [f, f]), "wide", "Font", (v) => applyStyle({ font: v === "Inter" ? undefined : v }), () => cur().font ?? "Inter");
     const sz = select(SIZES.map((x) => [String(x), String(x)]), "", "Font size", (v) => applyStyle({ size: +v === 12 ? undefined : +v }), () => String(cur().size ?? 12));
@@ -1300,6 +1451,8 @@ function buildRail() {
     r.replaceChildren(toolBtn(ICON.sliders, "Properties", () => toggleSide(), { pressed: sideOpen }), toolBtn("", "Insert function", functionDialog, { text: "fx", cls: "i" }), toolBtn(ICON.search, "Find and replace", findDialog));
 }
 function refreshUI() {
+    grid.cv.render();
+    chartPanel?.sync();
     const g = sel();
     nameEl.value = rngName(g);
     if (!grid.editing)
@@ -1499,5 +1652,5 @@ async function boot() {
 function seedDemo() { }
 const w = window;
 w.__numera = { book, grid, mutate, setZoom, undo, redo, loadFile, exportBytes, undoStack, redoStack,
-    pagesFor: (o) => { const u = book.used(book.sh); return buildPages(book, book.sh, { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) }, { ...DEFAULT_PRINT, ...o }); } };
+    pagesFor: (o) => { const u = book.used(book.sh); return buildPages(book, book.sh, chartExtent(book.sh, { r1: 0, c1: 0, r2: Math.max(0, u.rows - 1), c2: Math.max(0, u.cols - 1) }), { ...DEFAULT_PRINT, ...o }); } };
 boot();

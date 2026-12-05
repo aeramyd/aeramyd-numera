@@ -1,6 +1,6 @@
 import { DEF_COL, DEF_ROW, norm, rngName, addrName, afActive } from "./model.js";
 import { MAX_ROWS, MAX_COLS } from "./config.js";
-const HW = 46, HH = 28;
+import { ChartView, HW, HH } from "./chartview.js";
 const PAL = {
     light: { bg: "#FFFFFF", grid: "#E4E7F0", hbg: "#F5F6FA", htx: "#6B7186", hsel: "#E7E5FF", text: "#1E2438", sel: "rgba(85,70,255,.10)", hline: "#D5D9E6" },
     dark: { bg: "#0B1020", grid: "#1A2036", hbg: "#0B1020", htx: "#9AA0B4", hsel: "#2B2A6B", text: "#F5F6FA", sel: "rgba(85,70,255,.22)", hline: "#1E2438" },
@@ -93,16 +93,21 @@ export class Grid {
         this.handle.addEventListener("pointerup", () => { this.drag = null; });
         this.handle.addEventListener("pointercancel", () => { this.drag = null; });
         this.handle.addEventListener("lostpointercapture", () => { this.drag = null; });
+        this.cv = new ChartView(this);
         this.relayout();
     }
     keepEdit = false;
+    cv;
+    selChart = null;
+    selectChart(id) { if (id === this.selChart)
+        return; this.selChart = id; this.cv.render(); this.cb.chartSelect?.(); }
     get sh() { return this.book.sh; }
     get sel() { return this.expandMerges(norm({ r1: this.ar, c1: this.ac, r2: this.fr, c2: this.fc })); }
     get frozenW() { return this.colX[this.sh.freezeC] || 0; }
     get frozenH() { return this.rowY[this.sh.freezeR] || 0; }
     get sx() { return this.scroller.scrollLeft; }
     get sy() { return this.scroller.scrollTop; }
-    setTheme(dark) { this.dark = dark; this.pal = dark ? PAL.dark : PAL.light; this.draw(); }
+    setTheme(dark) { this.dark = dark; this.pal = dark ? PAL.dark : PAL.light; this.draw(); this.cv.render(); }
     setZoom(z) { this.zoom = Math.max(0.5, Math.min(2, z)); this.relayout(); }
     relayout() {
         const sh = this.sh, z = this.zoom;
@@ -118,6 +123,9 @@ export class Grid {
         this.spacer.style.width = HW + this.colX[this.nCols] + 120 + "px";
         this.spacer.style.height = HH + this.rowY[this.nRows] + 120 + "px";
         this.draw();
+        if (this.selChart && !sh.charts.some((c) => c.id === this.selChart))
+            this.selChart = null;
+        this.cv.render();
     }
     growIfNeeded() {
         const vr = this.rowAtY(this.sy + this.H), vc = this.colAtX(this.sx + this.W);
@@ -225,6 +233,7 @@ export class Grid {
         return c;
     }
     paint() {
+        this.cv.place();
         const ctx = this.ctx, p = this.pal, sh = this.sh, W = this.W, H = this.H;
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         ctx.fillStyle = p.bg;
@@ -707,6 +716,8 @@ export class Grid {
         if (x > this.W - 16 || y > this.H - 16)
             return;
         this.touch = e.pointerType === "touch";
+        if (this.selChart)
+            this.selectChart(null);
         if (this.editing) {
             if (y > HH && x > HW && this.canPoint()) {
                 const r = this.hitRow(y), c = this.hitCol(x);
@@ -974,6 +985,8 @@ export class Grid {
             e.preventDefault();
             return;
         }
+        if (this.selChart && !mod && e.key !== "Shift" && e.key !== "Tab")
+            this.selectChart(null);
         const mv = (dr, dc) => {
             e.preventDefault();
             const base = e.shiftKey ? { r: this.fr, c: this.fc } : { r: this.ar, c: this.ac };
